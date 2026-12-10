@@ -220,7 +220,7 @@ class RuleDialog(QDialog):
         self.sp_timer.setDecimals(1)
         self.sp_timer.setSuffix(" 秒")
         self.sp_timer.setValue(self.rule.timer_seconds)
-        self.sp_timer.setToolTip("数字后面必须带「秒」字才会触发；框选区域要把「秒」也框进去")
+        self.sp_timer.setToolTip("数字后面必须带「秒」或 S（s）才会触发；框选区域要把单位也框进去")
 
         # 目标窗口（v1.6：可以一次选多个，这套规则会在每个窗口里各跑一遍）
         self._windows = list(self.rule.windows) or (
@@ -263,7 +263,7 @@ class RuleDialog(QDialog):
         trig_form.addRow("模板预览", self.lbl_tpl_preview)
         trig_form.addRow("搜索区域", reg_row)
         trig_form.addRow("相似度阈值", self.sp_threshold)
-        trig_form.addRow("数字不动多久（须带秒）", self.sp_timer)
+        trig_form.addRow("数字不动多久（须带「秒」或 S）", self.sp_timer)
         trig_form.addRow("识别方式", self.cb_capture)
         trig_form.addRow("", self.chk_region_rel)
         self._trig_form = trig_form
@@ -695,11 +695,11 @@ class RuleDialog(QDialog):
                 secs, why = parse_seconds_strict(text)
                 count = 1 if secs is not None else 0
                 if secs is not None:
-                    detail = (f"读到「{text}」→ {secs} 秒（数字后面带「秒」，"
+                    detail = (f"读到「{text}」→ {secs} 秒（数字后面带「秒」或 S，"
                               f"数字不动 {rule.timer_seconds:g} 秒后就会触发）")
                 elif why == "no_marker":
-                    detail = (f"识别到的文字是「{text}」：有数字，但数字后面没有「秒」字，"
-                              "所以不会触发。请把框选区域拉大一点，把数字后面的「秒」也框进来。")
+                    detail = (f"识别到的文字是「{text}」：有数字，但数字后面没有「秒」或 S，"
+                              "所以不会触发。请把框选区域拉大一点，把单位也框进来。")
                 else:
                     detail = (f"识别到的文字是「{text}」，没读到数字：把区域框小一点、"
                               "只框倒计时那一小块再试")

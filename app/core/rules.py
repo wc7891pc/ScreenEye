@@ -655,7 +655,7 @@ class RuleEngine:
                 if now - self._timer_marker_warn.get(key, 0.0) > 8.0:
                     self._timer_marker_warn[key] = now
                     self._log("warn", f"[{rule.name}] 读到「{text.strip()[:30]}」里有数字，"
-                                      "但数字后面没有「秒」字，不按秒数触发")
+                                      "但数字后面没有「秒」或「S」，不按秒数触发")
             if sig is not None:
                 self._timer_sig[key] = (sig, value)
 

@@ -9,7 +9,7 @@ from pathlib import Path
 APP_NAME = "慧眼屏幕助手"
 APP_TITLE = "慧眼屏幕助手 · 屏幕识别与自动化"
 APP_ID = "ScreenEye"
-APP_VERSION = "1.9"          # 程序内版本号：关于面板、检查更新、窗口标题都用它
+APP_VERSION = "2.0"          # 程序内版本号：关于面板、检查更新、窗口标题都用它
 REPO_HOME = "https://github.com/wc7891pc/ScreenEye"
 REPO_MIRROR = "https://gitee.com/zhangjiahang7891/ScreenEye"
 
