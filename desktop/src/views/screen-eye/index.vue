@@ -1694,7 +1694,7 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<style scoped lang="scss">
+<style scoped>
 .screene-page {
   display: flex;
   flex-direction: column;
