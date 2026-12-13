@@ -5,7 +5,7 @@
  * 版本号必须和 GitHub / Gitee 的 tag、安装包文件名保持一致。
  */
 export const APP_NAME = '慧眼屏幕助手'
-export const APP_VERSION = '2.1.5'
+export const APP_VERSION = '2.1.6'
 export const GITHUB_REPO = 'wc7891pc/ScreenEye'
 export const GITEE_REPO = 'zhangjiahang7891/ScreenEye'
 

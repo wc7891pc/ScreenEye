@@ -36,6 +36,14 @@
         全部停止
       </el-button>
 
+      <el-button :type="rulesRunning ? 'primary' : 'default'" @click="runAllRules">
+        {{ rulesRunning ? '运行所有规则 F7' : '运行所有规则 F7（已停）' }}
+      </el-button>
+
+      <el-button plain @click="stopAllRules">
+        停止运行所有规则 F8
+      </el-button>
+
       <el-radio-group v-model="ui.mode">
         <el-radio-button value="stream">
           高帧 · 视频流
@@ -75,13 +83,11 @@
 
       <span class="grow" />
 
-      <el-badge :is-dot="update.hasUpdate" :hidden="!update.hasUpdate">
-        <el-button size="small" @click="openUpdate">
-          检查更新
-        </el-button>
-      </el-badge>
-      <el-tag size="small" effect="plain" class="ver">
-        v{{ appVersion }}
+      <el-tag v-if="rulesRunning" size="small" type="success" effect="plain">
+        规则运行中
+      </el-tag>
+      <el-tag v-else size="small" type="info" effect="plain">
+        规则已停
       </el-tag>
     </div>
 
@@ -94,16 +100,45 @@
         <el-radio-button value="coord">
           取坐标
         </el-radio-button>
-        <el-radio-button value="region">
-          圈选规则区域
-        </el-radio-button>
-        <el-radio-button value="template">
-          截取找图模板
-        </el-radio-button>
-        <el-radio-button value="tap">
-          指定点击点
-        </el-radio-button>
       </el-radio-group>
+
+      <el-button size="small" @click="addRule('image-hit')">
+        看到图就动手
+      </el-button>
+      <el-button size="small" @click="addRule('text-hit')">
+        看到文字就动手
+      </el-button>
+      <el-button size="small" :type="rec.on ? 'danger' : 'primary'" @click="toggleRec">
+        {{ rec.on ? `停止录制（${rec.n} 步）` : '录制动作' }}
+      </el-button>
+      <el-button size="small" @click="addRule('timer-hit')">
+        看到秒数就动手
+      </el-button>
+      <el-button size="small" @click="addRule('image-point')">
+        看到图就点击指定某一处
+      </el-button>
+      <el-button size="small" @click="addRule('text-point')">
+        看到文字就点击指定某一处
+      </el-button>
+      <el-button size="small" @click="addRule('timer-point')">
+        看到秒数停就点击指定某一处
+      </el-button>
+
+      <el-tag
+        v-if="['region', 'template', 'tap'].includes(ui.tool)"
+        size="small"
+        type="warning"
+        effect="plain"
+      >
+        {{ { region: '圈选区域', template: '截模板', tap: '取点' }[ui.tool] }} 进行中
+      </el-tag>
+      <el-button
+        v-if="['region', 'template', 'tap'].includes(ui.tool)"
+        size="small"
+        @click="ui.tool = 'control'"
+      >
+        退出
+      </el-button>
 
       <template v-if="ui.tool === 'control'">
         <el-button size="small" :disabled="!activeId" @click="sendKey('back')">
@@ -117,10 +152,6 @@
         </el-button>
         <span class="dim">左键点/拖、右键返回、滚轮上下滑</span>
       </template>
-
-      <el-button size="small" :type="rec.on ? 'danger' : 'default'" @click="toggleRec">
-        {{ rec.on ? `停止录制（${rec.n} 步）` : '录制动作' }}
-      </el-button>
 
       <span v-if="coord" class="coord">
         坐标 <b class="mono">{{ coord.x }}, {{ coord.y }}</b>
@@ -246,61 +277,43 @@
         </div>
       </div>
 
-      <!-- 规则面板（跟随当前操作设备） -->
+      <!-- 规则面板：统一规则表，不再按设备分开 -->
       <div class="panel">
         <div class="panel-head">
-          <b class="ellipsis">{{ activeId ? labelOf(activeId) : '未选择设备' }}</b>
-          <span class="dim">的规则</span>
+          <b class="ellipsis">统一规则列表</b>
+          <span class="dim">{{ store.rules.length }} 条 · {{ store.actions.length }} 段动作</span>
           <span class="grow" />
-          <el-dropdown trigger="click" @command="addRule">
-            <el-button size="small" type="primary" :disabled="!activeId">
-              新增 ▾
+          <el-button size="small" @click="exportRules">
+            导出规则
+          </el-button>
+          <el-button size="small" @click="importRules">
+            导入规则
+          </el-button>
+        </div>
+
+        <!-- 工具条的六个按钮是常用组合；这里只留一条空白规则入口 -->
+        <div class="presets">
+          <div class="presets-row">
+            <el-button size="small" @click="addRule('blank')">
+              空白规则（自己配）
             </el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="text-hit">
-                  看到文字就动手（点文字）
-                </el-dropdown-item>
-                <el-dropdown-item command="image-hit">
-                  看到图就动手（点图）
-                </el-dropdown-item>
-                <el-dropdown-item command="timer-hit">
-                  看到秒数就动手（点数字）
-                </el-dropdown-item>
-                <el-dropdown-item command="text-point" divided>
-                  看到文字就点指定某一处
-                </el-dropdown-item>
-                <el-dropdown-item command="image-point">
-                  看到图就点指定某一处
-                </el-dropdown-item>
-                <el-dropdown-item command="timer-point">
-                  看到秒数停就点指定某一处
-                </el-dropdown-item>
-                <el-dropdown-item command="play" divided>
-                  命中后播放录制好的动作
-                </el-dropdown-item>
-                <el-dropdown-item command="record">
-                  马上录制动作
-                </el-dropdown-item>
-                <el-dropdown-item command="blank" divided>
-                  空白规则（自己配）
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+            <span class="dim">圈区域 / 截模板 / 取点，在下面卡片里点</span>
+          </div>
         </div>
 
-        <div v-if="!activeId" class="panel-empty dim">
-          点左侧任意画面，切到那台设备再配规则。
-        </div>
-
-        <div v-else class="panel-body">
+        <div class="panel-body">
           <div class="hint">
-            规则、动作都只属于这台设备，换设备互不影响。
+            所有规则都在这一张表里。每条规则勾上「适用设备」，就只在那几台上跑；一台都不勾＝所有设备都跑。
+          </div>
+
+          <div class="sub-head">
+            <b>规则列表</b>
+            <span class="dim">{{ store.rules.length }} 条</span>
+            <span class="grow" />
           </div>
 
           <div
-            v-for="rule in rulesOf(activeId)"
+            v-for="rule in store.rules"
             :key="rule.id"
             class="rule"
             :class="{ 'rule--active': rule.id === currentRuleId }"
@@ -356,16 +369,36 @@
             </div>
 
             <div class="rule-row">
+              <span class="dim">适用设备</span>
+              <el-select
+                v-model="rule.devices"
+                multiple
+                collapse-tags
+                clearable
+                size="small"
+                class="flex-1"
+                placeholder="不选＝所有设备"
+              >
+                <el-option
+                  v-for="dev in devices"
+                  :key="dev.id"
+                  :label="dev.name || dev.id"
+                  :value="dev.id"
+                />
+              </el-select>
+            </div>
+
+            <div class="rule-row">
               <span class="dim">区域</span>
               <span v-if="rule.region" class="mono dim">{{ rule.regionText }}</span>
               <span v-else class="dim">整屏</span>
-              <el-button size="small" text @click.stop="pickRegion(rule)">
+              <el-button size="small" text :disabled="!activeId" @click.stop="pickRegion(rule)">
                 圈选
               </el-button>
               <el-button v-if="rule.region" size="small" text @click.stop="rule.region = null">
                 清除
               </el-button>
-              <el-button size="small" text @click.stop="testRule(rule)">
+              <el-button size="small" text :disabled="!activeId" @click.stop="testRule(rule)">
                 试一下
               </el-button>
             </div>
@@ -413,20 +446,8 @@
             </div>
           </div>
 
-          <div v-if="!rulesOf(activeId).length" class="panel-empty dim">
-            这台设备还没有规则，点右上角「新增」。
-          </div>
-
-          <div class="panel-foot">
-            <el-button size="small" @click="copyRulesToOthers">
-              同步到其它选中设备
-            </el-button>
-            <el-button size="small" @click="exportRules">
-              导出
-            </el-button>
-            <el-button size="small" @click="importRules">
-              导入
-            </el-button>
+          <div v-if="!store.rules.length" class="panel-empty dim">
+            还没有规则，用上面工具条的六个按钮加一条。
           </div>
 
           <!-- 动作库 -->
@@ -580,6 +601,9 @@ const ui = reactive({
 
 const rec = reactive({ on: false, id: '', n: 0, last: 0, list: [] })
 
+// 规则总闸：F7 打开、F8 关掉；关掉后不再抓帧识别，也不执行任何规则
+const rulesRunning = ref(true)
+
 const appVersion = APP_VERSION
 const isWindows = (navigator.userAgent || '').includes('Windows')
 const update = reactive({
@@ -597,8 +621,8 @@ const update = reactive({
 
 // 运行时状态（每台一份）
 const rt = reactive({})
-// 规则 / 动作（每台一份，按设备隔离）
-const store = reactive({ devices: {} })
+// 统一规则表：规则和动作只有一份，每条规则自己记「适用哪几台设备」
+const store = reactive({ rules: [], actions: [] })
 
 // 非响应式的大对象
 const canvasEls = new Map()
@@ -673,22 +697,39 @@ function ensureRt(id) {
   return rt[id]
 }
 
-function bucket(id) {
-  if (!store.devices[id])
-    store.devices[id] = { rules: [], actions: [] }
-  return store.devices[id]
+// devices 为空数组 = 所有设备都生效
+function ruleDevices(rule) {
+  if (!Array.isArray(rule.devices))
+    rule.devices = []
+  return rule.devices
 }
 
+// 某台设备实际要跑哪些规则
+function rulesForDevice(id) {
+  if (!id)
+    return []
+  return store.rules.filter(rule => !ruleDevices(rule).length || rule.devices.includes(id))
+}
+
+// 老代码里到处是 rulesOf(设备id)，统一成这个过滤器
 function rulesOf(id) {
-  if (!id)
-    return []
-  return bucket(id).rules
+  return rulesForDevice(id)
 }
 
-function actionsOf(id) {
-  if (!id)
-    return []
-  return bucket(id).actions
+function actionsOf() {
+  return store.actions
+}
+
+// 给规则补上当前设备（取区域/截模板/取点时用）
+function claimDevice(rule, id) {
+  // devices 为空＝所有设备，不需要往里加；限了设备但当前这台不在里面时补进去
+  if (!id || !rule)
+    return
+  const list = ruleDevices(rule)
+  if (!list.length)
+    return
+  if (!list.includes(id))
+    list.push(id)
 }
 
 function hitOf(ruleId) {
@@ -707,11 +748,20 @@ function loadStore() {
     if (!raw)
       return
     const data = JSON.parse(raw)
+    if (Array.isArray(data.rules)) {
+      store.rules = data.rules.map(normalizeRule)
+      store.actions = Array.isArray(data.actions) ? data.actions : []
+      return
+    }
+    // 老格式是按设备分开存的，合并成一张总表，规则里记下原来属于哪台设备
     for (const [id, value] of Object.entries(data.devices || {})) {
-      store.devices[id] = {
-        rules: Array.isArray(value.rules) ? value.rules.map(normalizeRule) : [],
-        actions: Array.isArray(value.actions) ? value.actions : [],
+      for (const rule of (value.rules || [])) {
+        const item = normalizeRule(rule)
+        item.devices = Array.isArray(item.devices) && item.devices.length ? item.devices : [id]
+        store.rules.push(item)
       }
+      for (const action of (value.actions || []))
+        store.actions.push(action)
     }
   }
   catch (error) {
@@ -721,19 +771,18 @@ function loadStore() {
 
 function saveStore() {
   try {
-    window.localStorage.setItem(STORE_KEY, JSON.stringify({ devices: store.devices }))
+    window.localStorage.setItem(STORE_KEY, JSON.stringify({ rules: store.rules, actions: store.actions }))
   }
   catch {
     // 超出配额就算了
   }
 }
 
-watch(() => store.devices, saveStore, { deep: true })
+watch([() => store.rules, () => store.actions], saveStore, { deep: true })
 
 watch(picked, (list) => {
   list.forEach((id) => {
     ensureRt(id)
-    bucket(id)
   })
   if (!list.length) {
     activeId.value = ''
@@ -747,8 +796,7 @@ watch(picked, (list) => {
 watch(activeId, (id) => {
   if (!id)
     return
-  bucket(id)
-  const first = rulesOf(id)[0]
+  const first = store.rules[0]
   currentRuleId.value = first ? first.id : ''
   nextTick(refitAll)
 })
@@ -1180,7 +1228,7 @@ async function onUp(event, id) {
   }
 
   if (ui.tool === 'region') {
-    const rule = rulesOf(id).find(item => item.id === currentRuleId.value)
+    const rule = store.rules.find(item => item.id === currentRuleId.value)
     if (!rule) {
       log('先选一条规则再圈区域', 'warn')
     }
@@ -1192,6 +1240,7 @@ async function onUp(event, id) {
         h: Number(box.h.toFixed(4)),
       }
       rule.regionText = `${Math.round(box.x * 100)}%, ${Math.round(box.y * 100)}% · ${Math.round(box.w * 100)}% × ${Math.round(box.h * 100)}%`
+      claimDevice(rule, id)
       log(`「${rule.name}」区域已设置`)
     }
   }
@@ -1204,11 +1253,12 @@ async function onUp(event, id) {
 }
 
 function applyTapPoint(box) {
-  const rule = rulesOf(activeId.value).find(item => item.id === currentRuleId.value)
+  const rule = store.rules.find(item => item.id === currentRuleId.value)
   if (!rule) {
     log('先选一条规则再取点', 'warn')
     return
   }
+  claimDevice(rule, activeId.value)
   rule.action = 'point'
   rule.tapPoint = {
     x: Number((box.x + box.w / 2).toFixed(4)),
@@ -1241,7 +1291,7 @@ function loadImage(src) {
 
 // 截模板：从当前画面裁一块存成 base64
 async function cutTemplate(id, box) {
-  const rule = rulesOf(id).find(item => item.id === currentRuleId.value)
+  const rule = store.rules.find(item => item.id === currentRuleId.value)
   if (!rule) {
     log('先选一条规则再截模板', 'warn')
     return
@@ -1278,6 +1328,7 @@ async function cutTemplate(id, box) {
 
   rule.type = 'image'
   rule.template = out.toDataURL('image/png')
+  claimDevice(rule, id)
   log(`「${rule.name}」模板已截取 ${sw}×${sh}`)
 }
 
@@ -1313,13 +1364,13 @@ function stopRec() {
     log('没录到动作', 'warn')
     return
   }
-  const lib = actionsOf(rec.id)
+  const lib = store.actions
   lib.push({
     id: `act-${Date.now()}`,
     name: `动作 ${lib.length + 1}`,
     actions: rec.list.slice(),
   })
-  log(`已保存「${labelOf(rec.id)}」的动作（${rec.list.length} 步）`)
+  log(`已保存动作「${lib[lib.length - 1].name}」（${rec.list.length} 步）`)
   rec.list = []
   rec.n = 0
 }
@@ -1339,7 +1390,7 @@ function playAction(action) {
 }
 
 function removeAction(action) {
-  const lib = actionsOf(activeId.value)
+  const lib = store.actions
   const index = lib.indexOf(action)
   if (index >= 0)
     lib.splice(index, 1)
@@ -1361,6 +1412,44 @@ async function startAll() {
   }
   for (const id of list)
     await startDevice(id)
+}
+
+// F7 运行所有规则 / F8 停止运行所有规则
+async function runAllRules() {
+  const list = picked.value.length ? picked.value : devices.value.map(item => item.id)
+  if (!list.length) {
+    ElMessage.warning('先在上面勾选要跑的设备')
+    return
+  }
+  rulesRunning.value = true
+  ui.autoTap = true
+  for (const id of list) {
+    if (!rtOf(id).running)
+      await startDevice(id)
+  }
+  scheduleRecognition()
+  log(`F7 运行所有规则：${list.length} 台设备开始跑「统一规则列表」`)
+}
+
+function stopAllRules() {
+  rulesRunning.value = false
+  for (const id of Object.keys(rt))
+    rt[id].hits = []
+  log('F8 已停止运行所有规则（画面继续投屏，不会再有识别和自动点击）', 'warn')
+}
+
+function onHotkey(event) {
+  const tag = String(event.target?.tagName || '').toLowerCase()
+  if (tag === 'input' || tag === 'textarea' || event.target?.isContentEditable)
+    return
+  if (event.key === 'F7') {
+    event.preventDefault()
+    runAllRules()
+  }
+  else if (event.key === 'F8') {
+    event.preventDefault()
+    stopAllRules()
+  }
 }
 
 async function stopAll() {
@@ -1644,7 +1733,7 @@ function fireAction(id, rule, hit) {
       .catch(error => log(`点击失败：${error.message}`, 'bad'))
   }
   else if (rule.action === 'play') {
-    const action = actionsOf(id).find(item => item.id === rule.scriptId)
+    const action = store.actions.find(item => item.id === rule.scriptId)
     if (!action)
       return
     api.runActions(id, action.actions)
@@ -1696,7 +1785,7 @@ async function testRule(rule) {
 function scheduleRecognition() {
   clearInterval(recogTimer)
   recogTimer = setInterval(async () => {
-    if (recogBusy.value || !service.ready)
+    if (recogBusy.value || !service.ready || !rulesRunning.value)
       return
     recogBusy.value = true
     try {
@@ -1754,7 +1843,7 @@ async function toggleService() {
 }
 
 // ── 规则操作 ────────────────────────────────────────────────
-// 「新增」下拉里的六种常用组合，选完就能直接跑
+// 工具条上的六种常用组合（老样式的按钮），选完就能直接跑
 const RULE_PRESETS = {
   'text-hit': { type: 'text', action: 'tap', name: '看到文字就动手' },
   'image-hit': { type: 'image', action: 'tap', name: '看到图就动手' },
@@ -1767,20 +1856,17 @@ const RULE_PRESETS = {
 }
 
 function addRule(presetKey = 'blank') {
-  if (!activeId.value) {
-    log('先点一台设备', 'warn')
-    return
-  }
   if (presetKey === 'record') {
     toggleRec()
     return
   }
   const preset = RULE_PRESETS[presetKey] || RULE_PRESETS.blank
-  const rules = rulesOf(activeId.value)
+  const rules = store.rules
   ruleSeq += 1
   const rule = {
     id: `rule-${Date.now()}-${ruleSeq}`,
     name: `${preset.name} ${rules.length + 1}`,
+    devices: activeId.value ? [activeId.value] : [],
     enabled: true,
     type: preset.type,
     text: '',
@@ -1796,7 +1882,10 @@ function addRule(presetKey = 'blank') {
   rules.push(rule)
   currentRuleId.value = rule.id
 
-  if (rule.type === 'image') {
+  if (!activeId.value) {
+    log(`「${rule.name}」已加进总表（未限设备＝所有设备），先点一台设备才能框区域 / 截模板 / 取点`, 'warn')
+  }
+  else if (rule.type === 'image') {
     ui.tool = 'template'
     log(`「${rule.name}」：在画面上框住要找的图案`)
   }
@@ -1827,6 +1916,8 @@ function onRuleTypeChange(rule) {
 
 // 老版本存下来的规则：action 只有 tap，用 tapPoint 区分是"点命中"还是"点指定"
 function normalizeRule(rule) {
+  if (!Array.isArray(rule.devices))
+    rule.devices = []
   if (!rule.action)
     rule.action = 'notice'
   if (rule.action === 'tap' && rule.tapPoint)
@@ -1835,35 +1926,23 @@ function normalizeRule(rule) {
 }
 
 function removeRule(rule) {
-  const rules = rulesOf(activeId.value)
+  const rules = store.rules
   const index = rules.indexOf(rule)
   if (index >= 0)
     rules.splice(index, 1)
 }
 
-function copyRulesToOthers() {
-  const source = rulesOf(activeId.value)
-  const targets = picked.value.filter(id => id !== activeId.value)
-  if (!targets.length) {
-    log('没有其它选中的设备', 'warn')
-    return
-  }
-  for (const id of targets)
-    bucket(id).rules = JSON.parse(JSON.stringify(source))
-  log(`规则已同步到 ${targets.length} 台设备`)
-}
-
 function exportRules() {
   const data = JSON.stringify({
-    device: activeId.value,
-    rules: rulesOf(activeId.value),
-    actions: actionsOf(activeId.value),
+    version: 2,
+    rules: store.rules,
+    actions: store.actions,
   }, null, 2)
   const blob = new Blob([data], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `screene-rules-${activeId.value}.json`
+  link.download = 'screene-rules.json'
   link.click()
   URL.revokeObjectURL(url)
 }
@@ -1874,20 +1953,24 @@ function importRules() {
   input.accept = '.json'
   input.onchange = async () => {
     const file = input.files?.[0]
-    if (!file || !activeId.value)
+    if (!file)
       return
     try {
       const data = JSON.parse(await file.text())
-      const lib = bucket(activeId.value)
+      let count = 0
       if (Array.isArray(data.rules)) {
         for (const rule of data.rules) {
-          rule.id = `rule-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
-          lib.rules.push(rule)
+          const item = normalizeRule(rule)
+          item.id = `rule-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
+          if (!Array.isArray(item.devices))
+            item.devices = []
+          store.rules.push(item)
+          count += 1
         }
       }
       if (Array.isArray(data.actions))
-        lib.actions.push(...data.actions)
-      log('规则已导入')
+        store.actions.push(...data.actions)
+      log(`规则已导入（${count} 条）`)
     }
     catch (error) {
       log(`导入失败：${error.message}`, 'bad')
@@ -2064,6 +2147,7 @@ onMounted(async () => {
   if (gridRef.value)
     ro.observe(gridRef.value)
   window.addEventListener('resize', refitAll)
+  window.addEventListener('keydown', onHotkey)
 })
 
 onBeforeUnmount(() => {
@@ -2077,6 +2161,7 @@ onBeforeUnmount(() => {
   offVideo?.()
   ro?.disconnect()
   window.removeEventListener('resize', refitAll)
+  window.removeEventListener('keydown', onHotkey)
   saveStore()
 })
 </script>
@@ -2307,6 +2392,26 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.presets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  background: rgba(56, 189, 248, 0.06);
+}
+
+.presets-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.presets-row .el-button + .el-button {
+  margin-left: 0;
 }
 
 .panel-empty {
