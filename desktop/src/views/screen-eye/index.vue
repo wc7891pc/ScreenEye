@@ -1,0 +1,2066 @@
+<template>
+  <div class="screene-page">
+    <!-- ── 顶栏 ─────────────────────────────────────────────── -->
+    <div class="bar">
+      <el-select
+        v-model="picked"
+        class="w-72"
+        multiple
+        collapse-tags
+        collapse-tags-tooltip
+        filterable
+        placeholder="选择设备（可多选，同屏控制）"
+        :max-collapse-tags="2"
+      >
+        <el-option
+          v-for="item in devices"
+          :key="item.id"
+          :label="label(item)"
+          :value="item.id"
+        />
+      </el-select>
+
+      <el-button :loading="loadingDevices" @click="loadDevices">
+        刷新设备
+      </el-button>
+
+      <el-button type="primary" @click="startAll">
+        全部投屏
+      </el-button>
+
+      <el-button type="danger" plain @click="stopAll">
+        全部停止
+      </el-button>
+
+      <el-radio-group v-model="ui.mode">
+        <el-radio-button value="stream">
+          高帧 · 视频流
+        </el-radio-button>
+        <el-radio-button value="shot">
+          兼容 · 截图
+        </el-radio-button>
+      </el-radio-group>
+
+      <template v-if="ui.mode === 'stream'">
+        <span class="dim">码率</span>
+        <el-select v-model="ui.bitrate" class="!w-28" @change="restartAll">
+          <el-option :value="8" label="8 Mbps" />
+          <el-option :value="16" label="16 Mbps · 高清" />
+          <el-option :value="24" label="24 Mbps" />
+          <el-option :value="32" label="32 Mbps · 原画" />
+        </el-select>
+      </template>
+
+      <span class="dim">列数</span>
+      <el-radio-group v-model="ui.columns">
+        <el-radio-button :value="1">
+          1
+        </el-radio-button>
+        <el-radio-button :value="2">
+          2
+        </el-radio-button>
+        <el-radio-button :value="3">
+          3
+        </el-radio-button>
+      </el-radio-group>
+
+      <span class="dim">缩放</span>
+      <el-slider v-model="ui.zoom" :min="0.5" :max="3" :step="0.1" class="!w-28" @change="refitAll" />
+
+      <el-switch v-model="ui.autoTap" active-text="命中自动执行" />
+
+      <span class="grow" />
+
+      <el-badge :is-dot="update.hasUpdate" :hidden="!update.hasUpdate">
+        <el-button size="small" @click="openUpdate">
+          检查更新
+        </el-button>
+      </el-badge>
+      <el-tag size="small" effect="plain" class="ver">
+        v{{ appVersion }}
+      </el-tag>
+    </div>
+
+    <!-- ── 工具条 ───────────────────────────────────────────── -->
+    <div class="bar bar--tools">
+      <el-radio-group v-model="ui.tool" size="small">
+        <el-radio-button value="coord">
+          取坐标
+        </el-radio-button>
+        <el-radio-button value="region">
+          圈选规则区域
+        </el-radio-button>
+        <el-radio-button value="template">
+          截取找图模板
+        </el-radio-button>
+        <el-radio-button value="tap">
+          指定点击点
+        </el-radio-button>
+      </el-radio-group>
+
+      <el-button size="small" :type="rec.on ? 'danger' : 'default'" @click="toggleRec">
+        {{ rec.on ? `停止录制（${rec.n} 步）` : '录制动作' }}
+      </el-button>
+
+      <span v-if="coord" class="coord">
+        坐标 <b class="mono">{{ coord.x }}, {{ coord.y }}</b>
+        <el-button size="small" text type="primary" @click="copyCoord">
+          复制
+        </el-button>
+      </span>
+
+      <span class="dim">
+        当前操作设备：<b>{{ activeId ? labelOf(activeId) : '未选择' }}</b>
+      </span>
+
+      <span class="dim">识别间隔</span>
+      <el-select v-model="ui.interval" class="!w-24" size="small">
+        <el-option :value="500" label="0.5 秒" />
+        <el-option :value="900" label="0.9 秒" />
+        <el-option :value="1500" label="1.5 秒" />
+        <el-option :value="3000" label="3 秒" />
+      </el-select>
+
+      <el-switch v-model="ui.showOverlay" size="small" active-text="显示框线" />
+
+      <span class="grow" />
+
+      <span class="dot" :class="service.ready ? 'dot-ok' : 'dot-bad'" />
+      <span class="dim">识别服务</span>
+      <el-button size="small" :loading="serviceBusy" @click="toggleService">
+        {{ service.ready ? '重启' : '启动' }}
+      </el-button>
+    </div>
+
+    <!-- ── 主体：多设备画面 + 规则面板 ─────────────────────── -->
+    <div class="body">
+      <div ref="gridRef" class="grid-wrap">
+        <div v-if="!tiles.length" class="empty">
+          <p>先在「设备」页连上手机，然后在上方多选设备。</p>
+          <p class="dim">
+            选中几台就同屏几台；点任意画面即切换「当前操作设备」，右侧规则只作用于该设备。
+          </p>
+        </div>
+
+        <div
+          class="grid"
+          :style="{ gridTemplateColumns: `repeat(${ui.columns}, minmax(0, 1fr))` }"
+        >
+          <div
+            v-for="dev in tiles"
+            :key="dev.id"
+            class="tile"
+            :class="{ 'tile--active': dev.id === activeId }"
+            @click="activeId = dev.id"
+          >
+            <div class="tile-head">
+              <span class="dot" :class="rtOf(dev.id).running ? (rtOf(dev.id).streaming ? 'dot-ok' : 'dot-warn') : 'dot-idle'" />
+              <span class="tile-name">{{ label(dev) }}</span>
+              <span class="dim">{{ rtOf(dev.id).status || '未投屏' }}</span>
+              <span class="grow" />
+              <span v-if="rtOf(dev.id).streaming" class="dim">{{ rtOf(dev.id).fps }} fps</span>
+              <span v-if="rec.on && rec.id === dev.id" class="rec-dot">
+                录制中 {{ rec.n }}
+              </span>
+              <el-button size="small" text @click.stop="toggleDevice(dev)">
+                {{ rtOf(dev.id).running ? '停止' : '开始' }}
+              </el-button>
+            </div>
+
+            <div :ref="el => setWrap(dev.id, el)" class="tile-stage">
+              <div
+                v-if="rtOf(dev.id).size"
+                class="stage"
+                :style="stageStyle(dev.id)"
+                @mousedown.prevent="onDown($event, dev.id)"
+                @mousemove="onMove($event, dev.id)"
+                @mouseup="onUp($event, dev.id)"
+                @mouseleave="onLeave(dev.id)"
+              >
+                <canvas v-show="rtOf(dev.id).streaming" :ref="el => setCanvas(dev.id, el)" />
+
+                <img
+                  v-if="!rtOf(dev.id).streaming && rtOf(dev.id).shot"
+                  :src="rtOf(dev.id).shot"
+                  alt=""
+                >
+
+                <div class="overlay">
+                  <div
+                    v-for="rule in rulesOf(dev.id)"
+                    v-show="ui.showOverlay && rule.region"
+                    :key="`r-${rule.id}`"
+                    class="region"
+                    :class="{ 'region--on': rule.enabled }"
+                    :style="regionStyle(rule.region)"
+                  />
+
+                  <div
+                    v-for="(hit, i) in rtOf(dev.id).hits"
+                    :key="`h-${i}`"
+                    class="hit"
+                    :style="hitStyle(hit, dev.id)"
+                  />
+
+                  <div
+                    v-if="drag.id === dev.id && drag.moved"
+                    class="dragrect"
+                    :style="dragStyle(dev.id)"
+                  />
+                </div>
+              </div>
+
+              <div v-else class="stage-empty">
+                <span class="dim">未投屏</span>
+              </div>
+            </div>
+
+            <div class="tile-foot">
+              <span class="mono ellipsis">{{ rtOf(dev.id).texts.join(' / ') || '—' }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 规则面板（跟随当前操作设备） -->
+      <div class="panel">
+        <div class="panel-head">
+          <b class="ellipsis">{{ activeId ? labelOf(activeId) : '未选择设备' }}</b>
+          <span class="dim">的规则</span>
+          <span class="grow" />
+          <el-button size="small" @click="addRule">
+            新增
+          </el-button>
+        </div>
+
+        <div v-if="!activeId" class="panel-empty dim">
+          点左侧任意画面，切到那台设备再配规则。
+        </div>
+
+        <div v-else class="panel-body">
+          <div class="hint">
+            规则、动作都只属于这台设备，换设备互不影响。
+          </div>
+
+          <div
+            v-for="rule in rulesOf(activeId)"
+            :key="rule.id"
+            class="rule"
+            :class="{ 'rule--active': rule.id === currentRuleId }"
+            @click="currentRuleId = rule.id"
+          >
+            <div class="rule-top">
+              <el-switch v-model="rule.enabled" size="small" />
+              <el-input v-model="rule.name" size="small" placeholder="规则名" class="flex-1" />
+              <el-tag size="small" :type="tagType(rule.type)">
+                {{ typeLabel(rule.type) }}
+              </el-tag>
+              <el-button size="small" text type="danger" @click.stop="removeRule(rule)">
+                删除
+              </el-button>
+            </div>
+
+            <div v-if="rule.type === 'text'" class="rule-row">
+              <span class="dim">出现文字</span>
+              <el-input v-model="rule.text" size="small" placeholder="例如：开始挑战" class="flex-1" />
+            </div>
+
+            <div v-else-if="rule.type === 'timer'" class="rule-row">
+              <span class="dim">数字停住</span>
+              <el-select v-model="rule.still" size="small" class="!w-20">
+                <el-option :value="1" label="1 秒" />
+                <el-option :value="2" label="2 秒" />
+                <el-option :value="3" label="3 秒" />
+                <el-option :value="5" label="5 秒" />
+              </el-select>
+              <span class="dim">算读秒结束（认「秒 / S」）</span>
+            </div>
+
+            <div v-else class="rule-row">
+              <span class="dim">模板</span>
+              <span v-if="rule.template" class="dim">已截取</span>
+              <span v-else class="dim">未截取（用上方「截取找图模板」框一下）</span>
+              <el-input-number
+                v-model="rule.threshold"
+                :min="0.5"
+                :max="0.99"
+                :step="0.02"
+                size="small"
+                controls-position="right"
+                class="!w-24"
+              />
+            </div>
+
+            <div class="rule-row">
+              <span class="dim">区域</span>
+              <span v-if="rule.region" class="mono dim">{{ rule.regionText }}</span>
+              <span v-else class="dim">整屏</span>
+              <el-button size="small" text @click.stop="pickRegion(rule)">
+                圈选
+              </el-button>
+              <el-button v-if="rule.region" size="small" text @click.stop="rule.region = null">
+                清除
+              </el-button>
+              <el-button size="small" text @click.stop="testRule(rule)">
+                试一下
+              </el-button>
+            </div>
+
+            <div class="rule-row">
+              <span class="dim">命中后</span>
+              <el-select v-model="rule.action" size="small" class="!w-28">
+                <el-option value="notice" label="只提醒" />
+                <el-option value="tap" label="点一下" />
+                <el-option value="play" label="播放动作" />
+              </el-select>
+
+              <template v-if="rule.action === 'tap'">
+                <span v-if="rule.tapPoint" class="mono dim">
+                  {{ Math.round(rule.tapPoint.x * 1000) / 10 }}%, {{ Math.round(rule.tapPoint.y * 1000) / 10 }}%
+                </span>
+                <span v-else class="dim">点命中位置</span>
+                <el-button size="small" text @click.stop="pickTapPoint(rule)">
+                  取点
+                </el-button>
+                <el-button v-if="rule.tapPoint" size="small" text @click.stop="rule.tapPoint = null">
+                  清除
+                </el-button>
+              </template>
+
+              <template v-if="rule.action === 'play'">
+                <el-select v-model="rule.scriptId" size="small" class="flex-1" placeholder="选一段录制好的动作">
+                  <el-option
+                    v-for="a in actionsOf(activeId)"
+                    :key="a.id"
+                    :label="`${a.name}（${a.actions.length} 步）`"
+                    :value="a.id"
+                  />
+                </el-select>
+              </template>
+            </div>
+
+            <div class="rule-row">
+              <el-checkbox v-model="rule.once" size="small">
+                只触发一次（去重）
+              </el-checkbox>
+              <span class="grow" />
+              <span v-if="hitOf(rule.id)" class="dim">上次：{{ hitOf(rule.id) }}</span>
+            </div>
+          </div>
+
+          <div v-if="!rulesOf(activeId).length" class="panel-empty dim">
+            这台设备还没有规则，点右上角「新增」。
+          </div>
+
+          <div class="panel-foot">
+            <el-button size="small" @click="copyRulesToOthers">
+              同步到其它选中设备
+            </el-button>
+            <el-button size="small" @click="exportRules">
+              导出
+            </el-button>
+            <el-button size="small" @click="importRules">
+              导入
+            </el-button>
+          </div>
+
+          <!-- 动作库 -->
+          <div class="sub-head">
+            <b>动作库</b>
+            <span class="dim">录制好的点击 / 滑动序列</span>
+            <span class="grow" />
+            <el-button size="small" @click="toggleRec">
+              {{ rec.on ? '停止' : '录制' }}
+            </el-button>
+          </div>
+
+          <div v-for="a in actionsOf(activeId)" :key="a.id" class="action">
+            <el-input v-model="a.name" size="small" class="flex-1" />
+            <span class="dim">{{ a.actions.length }} 步</span>
+            <el-button size="small" text type="primary" @click="playAction(a)">
+              播放
+            </el-button>
+            <el-button size="small" text type="danger" @click="removeAction(a)">
+              删除
+            </el-button>
+          </div>
+
+          <div v-if="!actionsOf(activeId).length" class="panel-empty dim">
+            点「录制」，在画面上点几下，就会记成一段动作。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── 检查更新 ─────────────────────────────────────────── -->
+    <el-dialog v-model="update.open" title="检查更新" width="540px" append-to-body>
+      <div class="upd">
+        <p>
+          当前版本 <b>v{{ appVersion }}</b>
+          <template v-if="update.info?.latest">
+            · 线上最新 <b>{{ update.info.latest.tag }}</b>
+            <span class="dim">（{{ update.info.latest.source }}）</span>
+          </template>
+        </p>
+
+        <p v-if="update.checking" class="dim">
+          正在连接 GitHub / Gitee 查询发行版…
+        </p>
+        <p v-else-if="update.error" class="upd-bad">
+          {{ update.error }}
+        </p>
+        <template v-else-if="update.info">
+          <p v-if="update.info.hasUpdate" class="upd-new">
+            有新版本可用：{{ update.info.latest.tag }}
+          </p>
+          <p v-else class="upd-ok">
+            已是最新版本。
+          </p>
+
+          <pre v-if="notesText" class="upd-notes">{{ notesText }}</pre>
+
+          <p v-if="update.info.latest?.installer" class="dim">
+            安装包：{{ update.info.latest.installer.name }} · {{ sizeText }}
+          </p>
+          <p v-else class="dim">
+            这个发行版没有挂安装包，可以点「打开发行页」手动下载。
+          </p>
+        </template>
+
+        <el-progress
+          v-if="update.downloading || update.percent > 0"
+          :percentage="update.percent"
+          :stroke-width="12"
+          class="upd-bar"
+        />
+        <p v-if="update.filePath" class="dim mono ellipsis">
+          已下载：{{ update.filePath }}
+        </p>
+
+        <ul v-if="update.info?.errors?.length" class="upd-errors">
+          <li v-for="(err, i) in update.info.errors" :key="i">
+            {{ err }}
+          </li>
+        </ul>
+      </div>
+
+      <template #footer>
+        <el-button @click="update.open = false">
+          关闭
+        </el-button>
+        <el-button v-if="update.info?.latest?.pageUrl" @click="openReleasePage">
+          打开发行页
+        </el-button>
+        <el-button v-if="canDownload" type="primary" :loading="update.downloading" @click="startDownload">
+          下载安装包
+        </el-button>
+        <el-button v-if="update.filePath && isWindows" type="success" @click="installNow">
+          运行安装程序
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ── 日志 ─────────────────────────────────────────────── -->
+    <div class="log">
+      <div class="log-head">
+        <span class="dim">日志</span>
+        <span class="grow" />
+        <el-button size="small" text @click="logs = []">
+          清空
+        </el-button>
+      </div>
+      <div class="log-body">
+        <div v-for="(line, i) in logs" :key="i" class="log-line" :class="line.level">
+          <span class="dim mono">{{ line.time }}</span>
+          <span class="mono">{{ line.text }}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { codecString, findSps } from '../../../electron/middleware/screene/avc.js'
+import { APP_VERSION } from '../../../electron/middleware/screene/version.js'
+
+const api = window.$preload?.screene
+const adb = window.$preload?.adb
+
+// ── 基础状态 ────────────────────────────────────────────────
+const devices = ref([])
+const loadingDevices = ref(false)
+const picked = ref([])
+const activeId = ref('')
+const currentRuleId = ref('')
+const coord = ref(null)
+const logs = ref([])
+const serviceBusy = ref(false)
+const gridRef = ref(null)
+
+const service = reactive({ ready: false, running: false, port: 0, error: '', backends: [] })
+
+const ui = reactive({
+  mode: 'stream',
+  bitrate: 16,
+  columns: 2,
+  zoom: 1,
+  autoTap: true,
+  interval: 900,
+  tool: 'coord',
+  showOverlay: true,
+})
+
+const rec = reactive({ on: false, id: '', n: 0, last: 0, list: [] })
+
+const appVersion = APP_VERSION
+const isWindows = (navigator.userAgent || '').includes('Windows')
+const update = reactive({
+  open: false,
+  checking: false,
+  info: null,
+  error: '',
+  hasUpdate: false,
+  downloading: false,
+  progress: 0,
+  total: 0,
+  percent: 0,
+  filePath: '',
+})
+
+// 运行时状态（每台一份）
+const rt = reactive({})
+// 规则 / 动作（每台一份，按设备隔离）
+const store = reactive({ devices: {} })
+
+// 非响应式的大对象
+const canvasEls = new Map()
+const wrapEls = new Map()
+const decoders = new Map()
+const shotTimers = new Map()
+const fpsCounter = new Map()
+const recogBusy = ref(false)
+let recogTimer = null
+let fpsTimer = null
+let offVideo = null
+let ro = null
+let ruleSeq = 0
+
+// ── 小工具 ──────────────────────────────────────────────────
+function nowText() {
+  const d = new Date()
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+}
+
+function log(text, level = 'info') {
+  logs.value.push({ time: nowText(), text, level })
+  if (logs.value.length > 300)
+    logs.value.splice(0, logs.value.length - 300)
+}
+
+function deviceById(id) {
+  return devices.value.find(item => item.id === id) || { id }
+}
+
+function labelOf(id) {
+  return deviceById(id).id
+}
+
+function label(dev) {
+  const size = dev.screenWidth ? ` · ${dev.screenWidth}×${dev.screenHeight}` : ''
+  return `${dev.id}${size}`
+}
+
+function deviceW(id) {
+  return rt[id]?.dims?.w || deviceById(id).screenWidth || 1080
+}
+
+function deviceH(id) {
+  return rt[id]?.dims?.h || deviceById(id).screenHeight || 1920
+}
+
+function rtOf(id) {
+  if (!rt[id]) {
+    rt[id] = {
+      running: false,
+      streaming: false,
+      fps: 0,
+      status: '',
+      shot: '',
+      dims: null,
+      size: null,
+      hits: [],
+      texts: [],
+    }
+  }
+  return rt[id]
+}
+
+function bucket(id) {
+  if (!store.devices[id])
+    store.devices[id] = { rules: [], actions: [] }
+  return store.devices[id]
+}
+
+function rulesOf(id) {
+  if (!id)
+    return []
+  return bucket(id).rules
+}
+
+function actionsOf(id) {
+  if (!id)
+    return []
+  return bucket(id).actions
+}
+
+function hitOf(ruleId) {
+  const hits = rt[activeId.value]?.hits || []
+  return hits.find(item => item.id === ruleId)?.reason || ''
+}
+
+const tiles = computed(() => devices.value.filter(item => picked.value.includes(item.id)))
+
+// ── 持久化：每台设备的规则 / 动作 ────────────────────────────
+const STORE_KEY = 'screene.workspace.v2'
+
+function loadStore() {
+  try {
+    const raw = window.localStorage.getItem(STORE_KEY)
+    if (!raw)
+      return
+    const data = JSON.parse(raw)
+    for (const [id, value] of Object.entries(data.devices || {})) {
+      store.devices[id] = {
+        rules: Array.isArray(value.rules) ? value.rules : [],
+        actions: Array.isArray(value.actions) ? value.actions : [],
+      }
+    }
+  }
+  catch (error) {
+    log(`规则读取失败：${error.message}`, 'bad')
+  }
+}
+
+function saveStore() {
+  try {
+    window.localStorage.setItem(STORE_KEY, JSON.stringify({ devices: store.devices }))
+  }
+  catch {
+    // 超出配额就算了
+  }
+}
+
+watch(() => store.devices, saveStore, { deep: true })
+
+watch(picked, (list) => {
+  list.forEach(rtOf)
+  if (!list.length) {
+    activeId.value = ''
+    return
+  }
+  if (!activeId.value || !list.includes(activeId.value))
+    activeId.value = list[0]
+  nextTick(refitAll)
+}, { deep: true, immediate: true })
+
+watch(activeId, (id) => {
+  if (!id)
+    return
+  bucket(id)
+  const first = rulesOf(id)[0]
+  currentRuleId.value = first ? first.id : ''
+  nextTick(refitAll)
+})
+
+// ── 设备列表 ────────────────────────────────────────────────
+async function loadDevices() {
+  if (!api) {
+    log('桥接没加载，先重启应用', 'bad')
+    return
+  }
+  loadingDevices.value = true
+  try {
+    const list = await adb.getDeviceList()
+    devices.value = Array.isArray(list) ? list : (list?.list || [])
+    if (!picked.value.length && devices.value.length === 1)
+      picked.value = [devices.value[0].id]
+    log(`设备 ${devices.value.length} 台`)
+  }
+  catch (error) {
+    log(`读取设备失败：${error.message}`, 'bad')
+  }
+  finally {
+    loadingDevices.value = false
+  }
+}
+
+// ── 尺寸 / 布局 ─────────────────────────────────────────────
+function setWrap(id, el) {
+  if (el) {
+    wrapEls.set(id, el)
+    nextTick(() => fitTile(id))
+  }
+  else {
+    wrapEls.delete(id)
+  }
+}
+
+function setCanvas(id, el) {
+  if (el)
+    canvasEls.set(id, el)
+  else
+    canvasEls.delete(id)
+}
+
+function fitTile(id) {
+  const wrap = wrapEls.get(id)
+  const state = rt[id]
+  if (!wrap || !state)
+    return
+  const cw = wrap.clientWidth
+  const ch = wrap.clientHeight
+  if (!cw || !ch)
+    return
+
+  const w = deviceW(id)
+  const h = deviceH(id)
+  const scale = Math.min(cw / w, ch / h) * ui.zoom
+  const width = Math.max(72, Math.round(w * scale))
+  const height = Math.max(72, Math.round(h * scale))
+
+  state.size = {
+    w: width,
+    h: height,
+    left: width > cw ? 0 : Math.round((cw - width) / 2),
+    top: height > ch ? 0 : Math.round((ch - height) / 2),
+  }
+}
+
+function refitAll() {
+  for (const id of picked.value)
+    fitTile(id)
+}
+
+function stageStyle(id) {
+  const size = rt[id]?.size
+  if (!size)
+    return { display: 'none' }
+  return {
+    width: `${size.w}px`,
+    height: `${size.h}px`,
+    left: `${size.left}px`,
+    top: `${size.top}px`,
+  }
+}
+
+function regionStyle(region) {
+  if (!region)
+    return { display: 'none' }
+  return {
+    left: `${region.x * 100}%`,
+    top: `${region.y * 100}%`,
+    width: `${region.w * 100}%`,
+    height: `${region.h * 100}%`,
+  }
+}
+
+function hitStyle(hit, id) {
+  const rect = hit?.rect
+  if (!Array.isArray(rect) || rect.length !== 4)
+    return { display: 'none' }
+  const w = rt[id]?.dims?.w || deviceW(id)
+  const h = rt[id]?.dims?.h || deviceH(id)
+  return {
+    left: `${(rect[0] / w) * 100}%`,
+    top: `${(rect[1] / h) * 100}%`,
+    width: `${(rect[2] / w) * 100}%`,
+    height: `${(rect[3] / h) * 100}%`,
+  }
+}
+
+function dragStyle() {
+  const box = dragBox()
+  return {
+    left: `${box.x * 100}%`,
+    top: `${box.y * 100}%`,
+    width: `${box.w * 100}%`,
+    height: `${box.h * 100}%`,
+  }
+}
+
+// ── 指针交互：取坐标 / 圈区域 / 截模板 / 取点 / 录制 ──────────
+const drag = reactive({ id: '', active: false, moved: false, x0: 0, y0: 0, x1: 0, y1: 0 })
+
+function posOf(event, id) {
+  const el = event.currentTarget
+  const rect = el.getBoundingClientRect()
+  return {
+    x: Math.min(1, Math.max(0, (event.clientX - rect.left) / (rect.width || 1))),
+    y: Math.min(1, Math.max(0, (event.clientY - rect.top) / (rect.height || 1))),
+    id,
+  }
+}
+
+function dragBox() {
+  const x = Math.min(drag.x0, drag.x1)
+  const y = Math.min(drag.y0, drag.y1)
+  return { x, y, w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) }
+}
+
+function onDown(event, id) {
+  activeId.value = id
+  const pos = posOf(event, id)
+  drag.id = id
+  drag.active = true
+  drag.moved = false
+  drag.x0 = pos.x
+  drag.y0 = pos.y
+  drag.x1 = pos.x
+  drag.y1 = pos.y
+}
+
+function onMove(event, id) {
+  if (!drag.active || drag.id !== id)
+    return
+  const pos = posOf(event, id)
+  drag.x1 = pos.x
+  drag.y1 = pos.y
+  if (Math.abs(drag.x1 - drag.x0) > 0.01 || Math.abs(drag.y1 - drag.y0) > 0.01)
+    drag.moved = true
+}
+
+function onLeave(id) {
+  if (drag.active && drag.id === id && !drag.moved)
+    drag.active = false
+}
+
+async function onUp(event, id) {
+  if (!drag.active || drag.id !== id)
+    return
+  const pos = posOf(event, id)
+  drag.x1 = pos.x
+  drag.y1 = pos.y
+  drag.active = false
+
+  const deviceX = Math.round(pos.x * deviceW(id))
+  const deviceY = Math.round(pos.y * deviceH(id))
+  const box = dragBox()
+  const moved = drag.moved
+  drag.moved = false
+
+  // 录制优先：这次操作先记下来
+  if (rec.on && rec.id === id) {
+    if (moved && (box.w > 0.02 || box.h > 0.02)) {
+      pushRec({
+        deviceId: id,
+        type: 'swipe',
+        x1: Math.round(box.x * deviceW(id)),
+        y1: Math.round(box.y * deviceH(id)),
+        x2: Math.round((box.x + box.w) * deviceW(id)),
+        y2: Math.round((box.y + box.h) * deviceH(id)),
+        ms: 300,
+      })
+    }
+    else {
+      pushRec({ deviceId: id, type: 'tap', x: deviceX, y: deviceY })
+    }
+  }
+
+  if (!moved) {
+    if (ui.tool === 'coord') {
+      coord.value = { x: deviceX, y: deviceY }
+      // 录制时只是记动作，别每次都往剪贴板塞坐标
+      if (!rec.on)
+        await copyCoord()
+    }
+    else if (ui.tool === 'tap') {
+      applyTapPoint(box)
+    }
+    else {
+      log('按住拖一个框才算数', 'warn')
+    }
+    return
+  }
+
+  if (ui.tool === 'region') {
+    const rule = rulesOf(id).find(item => item.id === currentRuleId.value)
+    if (!rule) {
+      log('先选一条规则再圈区域', 'warn')
+    }
+    else {
+      rule.region = {
+        x: Number(box.x.toFixed(4)),
+        y: Number(box.y.toFixed(4)),
+        w: Number(box.w.toFixed(4)),
+        h: Number(box.h.toFixed(4)),
+      }
+      rule.regionText = `${Math.round(box.x * 100)}%, ${Math.round(box.y * 100)}% · ${Math.round(box.w * 100)}% × ${Math.round(box.h * 100)}%`
+      log(`「${rule.name}」区域已设置`)
+    }
+  }
+  else if (ui.tool === 'template') {
+    await cutTemplate(id, box)
+  }
+  else if (ui.tool === 'tap') {
+    applyTapPoint(box)
+  }
+}
+
+function applyTapPoint(box) {
+  const rule = rulesOf(activeId.value).find(item => item.id === currentRuleId.value)
+  if (!rule) {
+    log('先选一条规则再取点', 'warn')
+    return
+  }
+  rule.action = 'tap'
+  rule.tapPoint = {
+    x: Number((box.x + box.w / 2).toFixed(4)),
+    y: Number((box.y + box.h / 2).toFixed(4)),
+  }
+  log(`「${rule.name}」点击点已设置`)
+}
+
+async function copyCoord() {
+  if (!coord.value)
+    return
+  const text = `${coord.value.x}, ${coord.value.y}`
+  try {
+    await navigator.clipboard.writeText(text)
+    log(`坐标 ${text} 已复制`)
+  }
+  catch {
+    log(`坐标 ${text}（剪贴板不可用，手抄一下）`, 'warn')
+  }
+}
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = reject
+    img.src = src
+  })
+}
+
+// 截模板：从当前画面裁一块存成 base64
+async function cutTemplate(id, box) {
+  const rule = rulesOf(id).find(item => item.id === currentRuleId.value)
+  if (!rule) {
+    log('先选一条规则再截模板', 'warn')
+    return
+  }
+  const dims = { w: deviceW(id), h: deviceH(id) }
+  const sx = Math.round(box.x * dims.w)
+  const sy = Math.round(box.y * dims.h)
+  const sw = Math.max(8, Math.round(box.w * dims.w))
+  const sh = Math.max(8, Math.round(box.h * dims.h))
+
+  const out = document.createElement('canvas')
+  out.width = sw
+  out.height = sh
+  const ctx = out.getContext('2d')
+
+  try {
+    const canvas = canvasEls.get(id)
+    if (rt[id]?.streaming && canvas?.width) {
+      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh)
+    }
+    else if (rt[id]?.shot) {
+      const img = await loadImage(rt[id].shot)
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh)
+    }
+    else {
+      log('还没有画面，先投屏', 'warn')
+      return
+    }
+  }
+  catch (error) {
+    log(`截模板失败：${error.message}`, 'bad')
+    return
+  }
+
+  rule.type = 'image'
+  rule.template = out.toDataURL('image/png')
+  log(`「${rule.name}」模板已截取 ${sw}×${sh}`)
+}
+
+// ── 录制动作 ────────────────────────────────────────────────
+function toggleRec() {
+  if (rec.on) {
+    stopRec()
+    return
+  }
+  if (!activeId.value) {
+    log('先点一台设备再录', 'warn')
+    return
+  }
+  rec.on = true
+  rec.id = activeId.value
+  rec.list = []
+  rec.n = 0
+  rec.last = Date.now()
+  log(`开始录制「${labelOf(rec.id)}」的动作`)
+}
+
+function pushRec(action) {
+  const gap = Date.now() - rec.last
+  rec.last = Date.now()
+  action.delay = Math.max(80, Math.min(gap, 8000))
+  rec.list.push(action)
+  rec.n = rec.list.length
+}
+
+function stopRec() {
+  rec.on = false
+  if (!rec.list.length) {
+    log('没录到动作', 'warn')
+    return
+  }
+  const lib = actionsOf(rec.id)
+  lib.push({
+    id: `act-${Date.now()}`,
+    name: `动作 ${lib.length + 1}`,
+    actions: rec.list.slice(),
+  })
+  log(`已保存「${labelOf(rec.id)}」的动作（${rec.list.length} 步）`)
+  rec.list = []
+  rec.n = 0
+}
+
+function playAction(action) {
+  if (!activeId.value || !api?.runActions)
+    return
+  log(`播放「${action.name}」：${action.actions.length} 步`)
+  api.runActions(activeId.value, action.actions)
+    .then((res) => {
+      if (res?.cancelled)
+        log('动作被中断', 'warn')
+      else
+        log(`「${action.name}」播完`)
+    })
+    .catch(error => log(`播放失败：${error.message}`, 'bad'))
+}
+
+function removeAction(action) {
+  const lib = actionsOf(activeId.value)
+  const index = lib.indexOf(action)
+  if (index >= 0)
+    lib.splice(index, 1)
+}
+
+// ── 投屏 ────────────────────────────────────────────────────
+async function toggleDevice(dev) {
+  if (rtOf(dev.id).running)
+    await stopDevice(dev.id)
+  else
+    await startDevice(dev.id)
+}
+
+async function startAll() {
+  const list = picked.value.length ? picked.value : devices.value.map(item => item.id)
+  for (const id of list)
+    await startDevice(id)
+}
+
+async function stopAll() {
+  for (const id of Object.keys(rt))
+    await stopDevice(id)
+  if (api?.castStopAll)
+    api.castStopAll().catch(() => {})
+}
+
+async function restartAll() {
+  const running = Object.keys(rt).filter(id => rt[id].running)
+  for (const id of running)
+    await stopDevice(id)
+  for (const id of running)
+    await startDevice(id)
+}
+
+function prepareCanvas(id) {
+  const canvas = canvasEls.get(id)
+  if (!canvas)
+    return
+  const w = deviceW(id)
+  const h = deviceH(id)
+  if (canvas.width !== w)
+    canvas.width = w
+  if (canvas.height !== h)
+    canvas.height = h
+}
+
+async function startDevice(id) {
+  const state = rtOf(id)
+  if (state.running)
+    return
+  state.running = true
+  state.status = '连接中'
+
+  if (ui.mode === 'stream') {
+    try {
+      resetDecoder(id)
+      const info = await api.castStart(id, {
+        serverArgs: { video_bit_rate: String(ui.bitrate * 1000 * 1000) },
+      })
+      state.streaming = true
+      state.status = '高帧推流'
+      if (info?.width && info?.height)
+        state.dims = { w: info.width, h: info.height }
+      state.dims = state.dims || { w: deviceW(id), h: deviceH(id) }
+      prepareCanvas(id)
+      fitTile(id)
+      return
+    }
+    catch (error) {
+      log(`${labelOf(id)} 视频流失败：${error.message}`, 'bad')
+      state.streaming = false
+      state.running = false
+      state.status = '改用截图'
+      await startShotLoop(id)
+      return
+    }
+  }
+
+  await startShotLoop(id)
+}
+
+async function startShotLoop(id) {
+  const state = rtOf(id)
+  state.running = true
+  state.streaming = false
+  state.status = '截图模式'
+  stopShotLoop(id)
+
+  const tick = async () => {
+    if (!state.running)
+      return
+    try {
+      // width 传 0 = 不缩放，直接取设备原分辨率（高清）
+      const frame = await api.capture(id, { width: 0, quality: 94 })
+      if (!frame?.dataUrl)
+        return
+      state.shot = frame.dataUrl
+      if (frame.width && frame.height)
+        state.dims = { w: frame.width, h: frame.height }
+      fitTile(id)
+    }
+    catch (error) {
+      log(`${labelOf(id)} 截图失败：${error.message}`, 'bad')
+    }
+  }
+
+  await tick()
+  shotTimers.set(id, setInterval(tick, 380))
+}
+
+function stopShotLoop(id) {
+  const timer = shotTimers.get(id)
+  if (timer) {
+    clearInterval(timer)
+    shotTimers.delete(id)
+  }
+}
+
+async function stopDevice(id) {
+  const state = rt[id]
+  if (!state)
+    return
+  state.running = false
+  state.streaming = false
+  state.status = ''
+  state.hits = []
+  state.texts = []
+  state.fps = 0
+  stopShotLoop(id)
+  resetDecoder(id)
+  if (api?.castStop)
+    await api.castStop(id).catch(() => {})
+}
+
+// ── 视频流解码（每设备一路） ────────────────────────────────
+function resetDecoder(id) {
+  const state = decoders.get(id)
+  if (state) {
+    try {
+      state.decoder?.close()
+    }
+    catch {
+      // 忽略
+    }
+    decoders.delete(id)
+  }
+}
+
+function handlePacket(packet) {
+  const id = packet?.deviceId
+  if (!id)
+    return
+  let state = decoders.get(id)
+  if (!state) {
+    state = { decoder: null, pending: null, dims: null }
+    decoders.set(id, state)
+  }
+
+  const bytes = packet.data instanceof Uint8Array ? packet.data : new Uint8Array(packet.data || [])
+
+  if (packet.config) {
+    state.pending = bytes
+    return
+  }
+
+  if (!state.decoder) {
+    if (!state.pending)
+      return
+    try {
+      createDecoder(id, state, state.pending)
+    }
+    catch (error) {
+      log(`解码器起不来：${error.message}`, 'bad')
+      return
+    }
+  }
+
+  if (state.decoder.state !== 'configured')
+    return
+
+  try {
+    state.decoder.decode(new EncodedVideoChunk({
+      type: packet.key ? 'key' : 'delta',
+      timestamp: Number(packet.pts) || 0,
+      data: bytes,
+    }))
+  }
+  catch (error) {
+    log(`解码失败：${error.message}`, 'bad')
+  }
+}
+
+function parseCodec(bytes) {
+  const sps = findSps(bytes)
+  return sps ? codecString(sps) : 'avc1.42E01E'
+}
+
+function createDecoder(id, state, configBytes) {
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      const target = canvasEls.get(id)
+      if (target) {
+        if (target.width !== frame.displayWidth || target.height !== frame.displayHeight) {
+          target.width = frame.displayWidth
+          target.height = frame.displayHeight
+          if (rt[id])
+            rt[id].dims = { w: frame.displayWidth, h: frame.displayHeight }
+          fitTile(id)
+        }
+        target.getContext('2d', { alpha: false }).drawImage(frame, 0, 0)
+      }
+      frame.close()
+      fpsCounter.set(id, (fpsCounter.get(id) || 0) + 1)
+    },
+    error: error => log(`解码错误：${error.message}`, 'bad'),
+  })
+
+  decoder.configure({
+    codec: parseCodec(configBytes),
+    optimizeForLatency: true,
+    avc: { format: 'annexb' },
+  })
+
+  state.decoder = decoder
+}
+
+// ── 识别 ────────────────────────────────────────────────────
+function grabFrame(id) {
+  const state = rt[id]
+  if (!state)
+    return null
+  if (state.streaming) {
+    const canvas = canvasEls.get(id)
+    // 还没解出第一帧时 canvas 是默认 300×150，别拿它去识别
+    if (!canvas?.width || canvas.width < 240)
+      return null
+    return { image: canvas.toDataURL('image/jpeg', 0.92), mime: 'image/jpeg' }
+  }
+  if (state.shot)
+    return { image: state.shot, mime: 'image/jpeg' }
+  return null
+}
+
+function payloadRules(id) {
+  const dims = { w: deviceW(id), h: deviceH(id) }
+  return rulesOf(id).filter(rule => rule.enabled).map((rule) => {
+    const item = {
+      id: rule.id,
+      type: rule.type,
+      enabled: true,
+      once: rule.once !== false,
+      threshold: rule.threshold,
+      still: rule.still,
+      text: rule.text,
+    }
+    if (rule.region) {
+      item.region = [
+        Math.round(rule.region.x * dims.w),
+        Math.round(rule.region.y * dims.h),
+        Math.max(4, Math.round(rule.region.w * dims.w)),
+        Math.max(4, Math.round(rule.region.h * dims.h)),
+      ]
+    }
+    if (rule.type === 'image')
+      item.template = rule.template || ''
+    return item
+  })
+}
+
+function fireAction(id, rule, hit) {
+  const dims = { w: deviceW(id), h: deviceH(id) }
+  if (rule.action === 'tap') {
+    const point = rule.tapPoint
+      ? { x: rule.tapPoint.x * dims.w, y: rule.tapPoint.y * dims.h }
+      : (hit.point ? { x: hit.point[0], y: hit.point[1] } : null)
+    if (!point)
+      return
+    const x = Math.round(point.x)
+    const y = Math.round(point.y)
+    api.tap(id, x, y)
+      .then(() => log(`${labelOf(id)} 点了 ${x}, ${y}`))
+      .catch(error => log(`点击失败：${error.message}`, 'bad'))
+  }
+  else if (rule.action === 'play') {
+    const action = actionsOf(id).find(item => item.id === rule.scriptId)
+    if (!action)
+      return
+    api.runActions(id, action.actions)
+      .then(() => log(`${labelOf(id)} 播放「${action.name}」完成`))
+      .catch(error => log(`动作失败：${error.message}`, 'bad'))
+  }
+}
+
+async function recognizeDevice(id) {
+  const state = rt[id]
+  if (!state?.running)
+    return
+  const rules = payloadRules(id)
+  if (!rules.length)
+    return
+  const frame = grabFrame(id)
+  if (!frame)
+    return
+
+  try {
+    const result = await api.recognize({ deviceId: id, image: frame.image, mime: frame.mime, rules })
+    state.texts = (result.texts || []).slice(0, 6).map(item => item.text)
+    state.hits = (result.rules || []).filter(item => item.hit)
+    for (const hit of state.hits) {
+      const rule = rulesOf(id).find(item => item.id === hit.id)
+      if (!rule)
+        continue
+      log(`${labelOf(id)} 命中「${rule.name}」：${hit.reason}`, 'ok')
+      if (hit.once || !ui.autoTap)
+        continue
+      fireAction(id, rule, hit)
+    }
+  }
+  catch (error) {
+    log(`${labelOf(id)} 识别失败：${error.message}`, 'bad')
+  }
+}
+
+async function testRule(rule) {
+  if (!activeId.value)
+    return
+  await recognizeDevice(activeId.value)
+  const reason = hitOf(rule.id)
+  log(reason ? `测试：${reason}` : '测试：没命中', reason ? 'ok' : 'warn')
+}
+
+function scheduleRecognition() {
+  clearInterval(recogTimer)
+  recogTimer = setInterval(async () => {
+    if (recogBusy.value || !service.ready)
+      return
+    recogBusy.value = true
+    try {
+      // 多设备串行跑，避免同时压 OCR
+      for (const id of Object.keys(rt)) {
+        if (rt[id].running)
+          await recognizeDevice(id)
+      }
+    }
+    finally {
+      recogBusy.value = false
+    }
+  }, ui.interval)
+}
+
+// ── 服务控制 ────────────────────────────────────────────────
+async function refreshService() {
+  try {
+    const info = await api.status()
+    Object.assign(service, {
+      ready: !!info.ready,
+      running: !!info.running,
+      port: info.port || 0,
+      error: info.error || '',
+      backends: info.backends || [],
+    })
+  }
+  catch {
+    // 服务没起来很正常
+  }
+}
+
+async function toggleService() {
+  serviceBusy.value = true
+  try {
+    if (service.ready)
+      await api.stopService()
+    await api.startService()
+    await refreshService()
+    log(service.ready ? `识别服务就绪 :${service.port}` : '识别服务没起来', service.ready ? 'ok' : 'bad')
+  }
+  catch (error) {
+    log(`服务启动失败：${error.message}`, 'bad')
+  }
+  finally {
+    serviceBusy.value = false
+  }
+}
+
+// ── 规则操作 ────────────────────────────────────────────────
+function addRule() {
+  if (!activeId.value) {
+    log('先点一台设备', 'warn')
+    return
+  }
+  const rules = rulesOf(activeId.value)
+  ruleSeq += 1
+  const rule = {
+    id: `rule-${Date.now()}-${ruleSeq}`,
+    name: `规则 ${rules.length + 1}`,
+    enabled: true,
+    type: 'text',
+    text: '',
+    still: 2,
+    threshold: 0.82,
+    region: null,
+    regionText: '',
+    action: 'notice',
+    tapPoint: null,
+    scriptId: '',
+    once: true,
+  }
+  rules.push(rule)
+  currentRuleId.value = rule.id
+}
+
+function removeRule(rule) {
+  const rules = rulesOf(activeId.value)
+  const index = rules.indexOf(rule)
+  if (index >= 0)
+    rules.splice(index, 1)
+}
+
+function copyRulesToOthers() {
+  const source = rulesOf(activeId.value)
+  const targets = picked.value.filter(id => id !== activeId.value)
+  if (!targets.length) {
+    log('没有其它选中的设备', 'warn')
+    return
+  }
+  for (const id of targets)
+    bucket(id).rules = JSON.parse(JSON.stringify(source))
+  log(`规则已同步到 ${targets.length} 台设备`)
+}
+
+function exportRules() {
+  const data = JSON.stringify({
+    device: activeId.value,
+    rules: rulesOf(activeId.value),
+    actions: actionsOf(activeId.value),
+  }, null, 2)
+  const blob = new Blob([data], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `screene-rules-${activeId.value}.json`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function importRules() {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = '.json'
+  input.onchange = async () => {
+    const file = input.files?.[0]
+    if (!file || !activeId.value)
+      return
+    try {
+      const data = JSON.parse(await file.text())
+      const lib = bucket(activeId.value)
+      if (Array.isArray(data.rules)) {
+        for (const rule of data.rules) {
+          rule.id = `rule-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
+          lib.rules.push(rule)
+        }
+      }
+      if (Array.isArray(data.actions))
+        lib.actions.push(...data.actions)
+      log('规则已导入')
+    }
+    catch (error) {
+      log(`导入失败：${error.message}`, 'bad')
+    }
+  }
+  input.click()
+}
+
+function pickRegion(rule) {
+  currentRuleId.value = rule.id
+  ui.tool = 'region'
+  log('在画面上拖一个框')
+}
+
+function pickTapPoint(rule) {
+  currentRuleId.value = rule.id
+  rule.action = 'tap'
+  ui.tool = 'tap'
+  log('在画面上点一下要点的位置')
+}
+
+function typeLabel(type) {
+  return type === 'text' ? '文字' : type === 'timer' ? '秒数' : '找图'
+}
+
+function tagType(type) {
+  return type === 'text' ? 'success' : type === 'timer' ? 'warning' : 'info'
+}
+
+// ── 检查更新（v2.1 加回） ───────────────────────────────────
+const UPDATE_LAST_KEY = 'screene.update.lastCheck'
+
+const notesText = computed(() => {
+  const text = String(update.info?.latest?.notes || '').trim()
+  if (!text)
+    return ''
+  return text.length > 1200 ? `${text.slice(0, 1200)}…` : text
+})
+
+const canDownload = computed(() => Boolean(update.info?.latest?.installer?.url))
+
+const sizeText = computed(() => {
+  const size = Number(update.info?.latest?.installer?.size || 0)
+  if (!size)
+    return ''
+  return size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.round(size / 1024)} KB`
+})
+
+function openUpdate() {
+  update.open = true
+  checkUpd(false)
+}
+
+async function checkUpd(silent) {
+  if (!api?.checkUpdate)
+    return
+  update.checking = true
+  update.error = ''
+  try {
+    const info = await api.checkUpdate()
+    update.info = info
+    update.hasUpdate = Boolean(info?.hasUpdate)
+    if (update.hasUpdate) {
+      log(`发现新版本 ${info.latest.tag}（当前 v${appVersion}）`, 'ok')
+    }
+    else if (!silent) {
+      log(`已是最新版本 v${appVersion}`)
+    }
+  }
+  catch (error) {
+    update.error = `检查更新失败：${error.message}`
+    if (!silent)
+      log(update.error, 'bad')
+  }
+  finally {
+    update.checking = false
+    try {
+      window.localStorage.setItem(UPDATE_LAST_KEY, String(Date.now()))
+    }
+    catch {
+      // 忽略
+    }
+  }
+}
+
+async function startDownload() {
+  const asset = update.info?.latest?.installer
+  if (!asset?.url)
+    return
+  update.downloading = true
+  update.progress = 0
+  update.percent = 0
+  update.filePath = ''
+  log(`开始下载 ${asset.name}`)
+  try {
+    const result = await api.downloadUpdate(asset.url, asset.name, (received, total) => {
+      update.progress = received
+      update.total = total || asset.size || received
+      update.percent = update.total ? Math.min(100, Math.round((received / update.total) * 100)) : 0
+    })
+    update.filePath = result.filePath
+    update.percent = 100
+    log(`下载完成：${result.filePath}`, 'ok')
+  }
+  catch (error) {
+    log(`下载失败：${error.message}`, 'bad')
+  }
+  finally {
+    update.downloading = false
+  }
+}
+
+function installNow() {
+  try {
+    api.runInstaller(update.filePath)
+    log('已启动安装程序，按提示装完重启即可')
+  }
+  catch (error) {
+    log(`启动安装程序失败：${error.message}`, 'bad')
+  }
+}
+
+function openReleasePage() {
+  const url = update.info?.latest?.pageUrl
+  if (!url)
+    return
+  try {
+    api.openUrl(url)
+  }
+  catch (error) {
+    log(`打不开发行页：${error.message}`, 'bad')
+  }
+}
+
+// ── 生命周期 ────────────────────────────────────────────────
+onMounted(async () => {
+  if (!api) {
+    log('桥接没加载，先重启应用', 'bad')
+    return
+  }
+  loadStore()
+  await loadDevices()
+  await refreshService()
+
+  offVideo = api.onVideo(handlePacket)
+  scheduleRecognition()
+
+  fpsTimer = setInterval(() => {
+    for (const [id, count] of fpsCounter) {
+      if (rt[id])
+        rt[id].fps = count
+    }
+    fpsCounter.clear()
+  }, 1000)
+
+  // 启动后静默检查一次（每天最多一次），有新版就在「检查更新」上亮个点
+  try {
+    const last = Number(window.localStorage.getItem(UPDATE_LAST_KEY) || 0)
+    if (Date.now() - last > 86400000)
+      setTimeout(() => checkUpd(true), 4000)
+  }
+  catch {
+    // 忽略
+  }
+
+  ro = new ResizeObserver(() => refitAll())
+  if (gridRef.value)
+    ro.observe(gridRef.value)
+  window.addEventListener('resize', refitAll)
+})
+
+onBeforeUnmount(() => {
+  clearInterval(recogTimer)
+  clearInterval(fpsTimer)
+  for (const id of Object.keys(rt))
+    stopDevice(id)
+  for (const id of [...shotTimers.keys()])
+    stopShotLoop(id)
+  offVideo?.()
+  ro?.disconnect()
+  window.removeEventListener('resize', refitAll)
+  saveStore()
+})
+</script>
+
+<style scoped lang="scss">
+.screene-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 8px;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bar--tools {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.coord {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(34, 197, 94, 0.12);
+  color: #15803d;
+}
+
+.dim {
+  font-size: 12px;
+  opacity: 0.62;
+}
+
+.mono {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.grow {
+  flex: 1;
+}
+
+.flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+}
+
+.dot-ok { background: #22c55e; box-shadow: 0 0 6px #22c55e; }
+.dot-warn { background: #f59e0b; }
+.dot-bad { background: #ef4444; }
+.dot-idle { background: #94a3b8; }
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+
+.grid-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+.empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.grid {
+  display: grid;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b1220;
+  min-height: 220px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.tile--active {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.4);
+}
+
+.tile-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.tile-name {
+  font-weight: 600;
+}
+
+.rec-dot {
+  font-size: 11px;
+  color: #fca5a5;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.tile-stage {
+  position: relative;
+  flex: 1;
+  min-height: 160px;
+  overflow: auto;
+}
+
+.stage {
+  position: absolute;
+  background: #000;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.stage canvas,
+.stage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.stage-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.region {
+  position: absolute;
+  border: 1px dashed rgba(148, 163, 184, 0.75);
+  border-radius: 2px;
+}
+
+.region--on {
+  border-color: rgba(56, 189, 248, 0.9);
+}
+
+.hit {
+  position: absolute;
+  border: 2px solid #22c55e;
+  border-radius: 3px;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+}
+
+.dragrect {
+  position: absolute;
+  border: 1px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.tile-foot {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.panel {
+  width: 380px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.panel-body {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.panel-empty {
+  font-size: 12px;
+  padding: 10px 0;
+}
+
+.hint {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.rule {
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.rule--active {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.rule-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.panel-foot {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(0, 0, 0, 0.08);
+}
+
+.sub-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.log {
+  height: 132px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.log-body {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.log-line {
+  display: flex;
+  gap: 8px;
+}
+
+.ver {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+.upd {
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.upd-new {
+  color: #15803d;
+  font-weight: 600;
+}
+
+.upd-ok {
+  color: #475569;
+}
+
+.upd-bad {
+  color: #b91c1c;
+}
+
+.upd-notes {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.04);
+  font-family: inherit;
+}
+
+.upd-bar {
+  margin: 6px 0 2px;
+}
+
+.upd-errors {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 11px;
+  color: #b45309;
+}
+
+.log-line.ok { color: #15803d; }
+.log-line.warn { color: #b45309; }
+.log-line.bad { color: #b91c1c; }
+</style>

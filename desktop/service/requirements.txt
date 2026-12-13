@@ -1,0 +1,9 @@
+# 慧眼识别服务依赖（Python 3.10+）
+# 文字识别：RapidOCR 的 onnx 模型，完全离线
+rapidocr-onnxruntime==1.2.3
+onnxruntime>=1.17
+# 图像：模板匹配、编解码
+opencv-python-headless>=4.8
+numpy>=1.24,<3
+# 备用：想把 Tesseract 也当后端时再装（非必须）
+# pytesseract>=0.3.10
