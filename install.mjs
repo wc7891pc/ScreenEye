@@ -331,7 +331,7 @@ for (const [file, word] of Object.entries(aboutWords)) {
 // ---------------------------------------------------------------- 14. 一键安装（NSIS）
 patch(
   path.join(target, 'desktop/build/platform-win.js'),
-  'Windows 只出 x64 一键安装包',
+  'Windows 只出 x64 一键安装包，快捷方式与卸载项叫「慧眼屏幕助手」',
   (code) => {
     let out = code
     if (!out.includes(`oneClick: true`)) {
@@ -340,6 +340,9 @@ patch(
         `oneClick: true,\n$1perMachine: false,\n$1createDesktopShortcut: true,\n$1createStartMenuShortcut: true,\n$1runAfterFinish: true,`,
       )
     }
+    // 桌面/开始菜单快捷方式名、卸载列表显示名固定为中文品牌名（exe 与安装目录不变）
+    out = out.replace(/shortcutName:\s*'[^']*',/, `shortcutName: '慧眼屏幕助手',`)
+    out = out.replace(/uninstallDisplayName:\s*'[^']*',/, `uninstallDisplayName: '慧眼屏幕助手',`)
     return out
   },
 )
