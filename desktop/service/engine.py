@@ -48,11 +48,11 @@ class BridgeOcr:
         self._ocr.warmup()
 
     # ---- 识别 -------------------------------------------------------
-    def recognize(self, img_bgr: np.ndarray, minscore: float = 0.6,
-                  scale: float = 1.0) -> List[TextItem]:
+    def recognize(self, img_bgr: np.ndarray, minscore: float = 0.5,
+                  origin: tuple = (0, 0), scale: float = 1.0) -> List[TextItem]:
         if _has("rapidocr_onnxruntime"):
-            # 显式传 scale，避免 screen_ocr 去 import 桌面版的 config
-            return self._ocr.recognize(img_bgr, min_score=minscore, scale=scale)
+            # 显式传 scale / origin，避免 screen_ocr 去 import 桌面版的 config
+            return self._ocr.recognize(img_bgr, min_score=minscore, origin=origin, scale=scale)
         if _has("pytesseract"):
             return self._recognize_tesseract(img_bgr, minscore)
         return []

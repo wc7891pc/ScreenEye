@@ -128,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
                 if img is None:
                     self._send(400, {"ok": False, "error": "BAD_IMAGE", "message": "图片解码失败"})
                     return
-                items = OCR.recognize(img, minscore=float(payload.get("min_score") or 0.6))
+                items = OCR.recognize(img, minscore=float(payload.get("min_score") or 0.5))
                 self._send(200, {"ok": True, "texts": [i.to_dict() for i in items]})
             elif path == "/template":
                 self._template(payload)
@@ -154,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             device_id=payload.get("device_id") or "",
             img=img,
             rules=payload.get("rules") or [],
-            min_score=float(payload.get("min_score") or 0.55),
+            min_score=float(payload.get("min_score") or 0.5),
             upscale=float(payload.get("upscale") or 1.0),
         )
         result["ok"] = True

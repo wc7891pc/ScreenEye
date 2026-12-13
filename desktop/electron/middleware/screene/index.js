@@ -481,7 +481,7 @@ function status() {
 }
 
 async function recognize(payload = {}) {
-  const { deviceId = '', image = '', mime = 'image/png', rules = [], minScore = 0.55, upscale = 1 } = payload
+  const { deviceId = '', image = '', mime = 'image/png', rules = [], minScore = 0.5, upscale = 1 } = payload
   if (!service.ready) {
     const st = await startService()
     if (!st.ready)

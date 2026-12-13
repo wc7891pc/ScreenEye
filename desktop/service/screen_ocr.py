@@ -77,10 +77,31 @@ class OcrEngine:
     def warmup(self) -> None:
         self._get()
 
+    @staticmethod
+    def _call(engine, img):
+        """跑一次识别。带一组偏"抓得全"的参数；老版本不认这些参数就退回默认。"""
+        try:
+            result, _elapse = engine(
+                img,
+                use_cls=False,      # 界面文字基本是横排，跳过方向分类，快 10%~15%
+                box_thresh=0.4,     # 默认 0.5，调低一点，淡色小字不漏检
+                unclip_ratio=1.7,   # 文本框外扩，贴边的字更完整
+                text_score=0.4,
+            )
+            return result or []
+        except TypeError:
+            try:
+                result, _elapse = engine(img)
+                return result or []
+            except Exception:  # noqa: BLE001
+                return []
+        except Exception:  # noqa: BLE001
+            return []
+
     def recognize(
         self,
         img_bgr: np.ndarray,
-        min_score: float = 0.6,
+        min_score: float = 0.5,
         origin: tuple = (0, 0),
         scale: float | None = None,
     ) -> List[TextItem]:
@@ -99,9 +120,15 @@ class OcrEngine:
             except Exception:  # noqa: BLE001
                 scale = 1.0
         src = img_bgr
+        # 小区域自动放大：区域窄（像倒计时、按钮文字）时放大后识别率高很多，
+        # 整屏不放（像素太多反而更慢）
+        if (not scale or scale <= 1.01) and img_bgr.size:
+            h, w = img_bgr.shape[:2]
+            if min(h, w) < 200 and max(h, w) < 1000:
+                scale = 2.0
         if scale and scale > 1.01 and img_bgr.size:
             h, w = img_bgr.shape[:2]
-            if min(h, w) < 320 or h < 56:      # 只放大小块区域，整屏放大反而更慢
+            if min(h, w) * scale < 1200 and max(h, w) * scale < 2600:
                 import cv2
 
                 src = cv2.resize(img_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
@@ -112,7 +139,26 @@ class OcrEngine:
             import cv2
 
             src = cv2.copyMakeBorder(src, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
-        result, _elapse = engine(src)
+        result = self._call(engine, src)
+        # 一个都没读到，多半是小字/低对比：放大 + 提对比再试一次（只在没结果时付出这点时间）
+        if not result and src.size:
+            import cv2
+
+            h, w = src.shape[:2]
+            f = 2.0 if max(h, w) < 900 else 1.5
+            big = cv2.resize(src, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC)
+            gray = cv2.cvtColor(big, cv2.COLOR_BGR2GRAY)
+            gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+            retry = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            got = self._call(engine, retry)
+            if got:
+                # 放大倍率变了，坐标要按 f 折回去
+                for row in got:
+                    try:
+                        row[0] = (np.asarray(row[0], dtype=float) / f).tolist()
+                    except Exception:  # noqa: BLE001
+                        pass
+                result = got
         items: List[TextItem] = []
         if not result:
             return items

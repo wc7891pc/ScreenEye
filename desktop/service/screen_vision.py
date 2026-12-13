@@ -57,6 +57,18 @@ def _nms(matches: List[Match], overlap: float = 0.55) -> List[Match]:
     return kept
 
 
+def _to_gray(img: np.ndarray) -> np.ndarray:
+    """匹配用灰度：颜色数量对匹配帮助不大，灰度快 2~3 倍。"""
+    if img.ndim == 3 and img.shape[2] >= 3:
+        return cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY)
+    return img
+
+
+def _resize(img: np.ndarray, w: int, h: int, shrink: bool) -> np.ndarray:
+    interp = cv2.INTER_AREA if shrink else cv2.INTER_LINEAR
+    return cv2.resize(img, (max(1, w), max(1, h)), interpolation=interp)
+
+
 def find_template(
     screen_bgr: np.ndarray,
     template_bgr: np.ndarray,
@@ -66,8 +78,13 @@ def find_template(
     max_results: int = 20,
     origin: Tuple[int, int] = (0, 0),
     scales: Optional[Sequence[float]] = None,
+    max_side: int = 900,
 ) -> List[Match]:
-    """在屏幕图中查找模板的所有出现位置。origin 为屏幕图左上角对应的屏幕坐标。"""
+    """在屏幕图中查找模板的所有出现位置。origin 为屏幕图左上角对应的屏幕坐标。
+
+    做法：先灰度化，屏幕太大就先缩到 max_side 以内做多尺度粗搜（这一步最快），
+    再把分数最高的那几个位置映射回原始分辨率做一次局部精定位，所以精度不丢。
+    """
     if template_bgr is None or template_bgr.size == 0:
         return []
     th, tw = template_bgr.shape[:2]
@@ -75,41 +92,120 @@ def find_template(
     if th > sh or tw > sw:
         return []
 
+    gray_screen = _to_gray(screen_bgr)
+    gray_tpl = _to_gray(template_bgr)
+
+    work = 1.0
+    if max_side and max(sw, sh) > max_side:
+        work = float(max_side) / float(max(sw, sh))
+    # 别把模板缩得太小：缩到 28px 以下，细节被抹平，相似度会假性下降
+    min_side = min(tw, th)
+    if min_side > 0:
+        work = max(work, min(1.0, 28.0 / float(min_side)))
+    if work < 0.999:
+        gray_screen = _resize(gray_screen, int(sw * work), int(sh * work), True)
+    else:
+        work = 1.0
+
+    sh2, sw2 = gray_screen.shape[:2]
+
     if scales is None:
-        scales = np.linspace(0.7, 1.35, 14) if multi_scale else [1.0]
+        if not multi_scale:
+            scales = [1.0]
+        else:
+            # 一定把 1.0 带上：模板和屏幕目标一样大时，缩放差 5% 就会把相似度打下去
+            scales = sorted({round(float(v), 4) for v in
+                             list(np.linspace(0.7, 1.35, 11)) + [0.9, 0.95, 1.0, 1.05, 1.1]})
+
+    # 纯色模板在相关系数下是退化的（处处 1.0），改用平方差
+    flat = float(np.std(gray_tpl)) < 2.0
+    method = cv2.TM_SQDIFF_NORMED if flat else cv2.TM_CCOEFF_NORMED
+
+    def score_of(res: np.ndarray) -> np.ndarray:
+        res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+        return 1.0 - np.clip(res, 0.0, 1.0) if method == cv2.TM_SQDIFF_NORMED else res
 
     candidates: List[Match] = []
     ox, oy = origin
+    m_s = None
     for s in scales:
-        w, h = int(round(tw * float(s))), int(round(th * float(s)))
-        if w < 8 or h < 8 or w > sw or h > sh:
+        w, h = int(round(tw * float(s) * work)), int(round(th * float(s) * work))
+        if w < 8 or h < 8 or w > sw2 or h > sh2:
             continue
-        interp = cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR
-        tpl_s = cv2.resize(template_bgr, (w, h), interpolation=interp)
-        m_s = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST) if mask is not None else None
-        try:
-            if m_s is not None and m_s.sum() > 0:
-                res = cv2.matchTemplate(screen_bgr, tpl_s, cv2.TM_CCORR_NORMED, mask=m_s)
+        tpl_s = _resize(gray_tpl, w, h, shrink=float(s) * work < 1)
+        if mask is not None:
+            m_s = _resize(mask, w, h, shrink=float(s) * work < 1)
+            try:
+                res = cv2.matchTemplate(gray_screen, tpl_s, cv2.TM_CCORR_NORMED, mask=m_s)
                 res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
-            else:
-                res = cv2.matchTemplate(screen_bgr, tpl_s, cv2.TM_CCOEFF_NORMED)
-                res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
-        except cv2.error:
-            continue
+            except cv2.error:
+                continue
+        else:
+            try:
+                res = score_of(cv2.matchTemplate(gray_screen, tpl_s, method))
+            except cv2.error:
+                continue
 
-        loc = np.where(res >= threshold)
+        # 缩过就先松一点收候选，最后在原分辨率上复核
+        gate = threshold if work >= 0.999 else max(0.45, threshold - 0.15)
+        loc = np.where(res >= gate)
         if len(loc[0]) == 0:
             continue
         scores = res[loc]
-        # 只取分数最高的一批，控制计算量
-        order = np.argsort(-scores)[: max(200, max_results * 8)]
+        order = np.argsort(-scores)[: max(80, max_results * 4)]
         for idx in order:
             y, x = int(loc[0][idx]), int(loc[1][idx])
             candidates.append(
-                Match(x + ox, y + oy, int(w), int(h), float(scores[idx]))
+                Match(int(round(x / work)), int(round(y / work)),
+                      max(1, int(round(w / work))), max(1, int(round(h / work))),
+                      float(scores[idx]))
             )
 
-    return _nms(candidates)[:max_results]
+    if not candidates:
+        return []
+
+    kept = _nms(candidates)[:max_results]
+    # 缩过的话，把最好的几个结果在原分辨率上再对一次：坐标更贴，也能把误命中筛掉
+    if work < 1.0 and mask is None and kept:
+        full_gray = _to_gray(screen_bgr)
+        refined = []
+        for idx, m in enumerate(kept):
+            if idx < 3:
+                got = _refine(full_gray, gray_tpl, m, threshold, flat)
+                if got is not None:
+                    refined.append(got)
+                continue
+            if m.score >= threshold:
+                refined.append(m)
+        kept = [m for m in refined if m.score + 1e-6 >= threshold]
+        kept.sort(key=lambda m: -m.score)
+
+    return [Match(m.x + ox, m.y + oy, m.w, m.h, m.score) for m in kept]
+
+def _refine(gray_full: np.ndarray, gray_tpl: np.ndarray, m: Match,
+            threshold: float, flat: bool) -> Optional[Match]:
+    sh, sw = gray_full.shape[:2]
+    margin = max(10, int(max(m.w, m.h) * 0.2))
+    x0 = max(0, m.x - margin)
+    y0 = max(0, m.y - margin)
+    x1 = min(sw, m.x + m.w + margin)
+    y1 = min(sh, m.y + m.h + margin)
+    sub = gray_full[y0:y1, x0:x1]
+    if sub.shape[0] < m.h or sub.shape[1] < m.w:
+        return m
+    tpl = _resize(gray_tpl, m.w, m.h, shrink=False)
+    method = cv2.TM_SQDIFF_NORMED if flat else cv2.TM_CCOEFF_NORMED
+    try:
+        res = cv2.matchTemplate(sub, tpl, method)
+    except cv2.error:
+        return m
+    res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+    if method == cv2.TM_SQDIFF_NORMED:
+        res = 1.0 - np.clip(res, 0.0, 1.0)
+    _min, maxv, _minloc, maxloc = cv2.minMaxLoc(res)
+    if maxv + 1e-6 < threshold:
+        return m
+    return Match(x0 + maxloc[0], y0 + maxloc[1], m.w, m.h, float(maxv))
 
 
 def crop(img: np.ndarray, rect: Tuple[int, int, int, int]) -> np.ndarray:

@@ -68,7 +68,7 @@ def test_rules_logic() -> None:
         def is_ready_lazy(self):
             return True
 
-        def recognize(self, img, minscore=0.6, scale=1.0):
+        def recognize(self, img, minscore=0.6, origin=(0, 0), scale=None):
             return self.items
 
     img = np.zeros((720, 1280, 3), dtype=np.uint8)

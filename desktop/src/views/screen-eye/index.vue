@@ -135,6 +135,7 @@
 
       <span class="dim">识别间隔</span>
       <el-select v-model="ui.interval" class="!w-24" size="small">
+        <el-option :value="300" label="0.3 秒" />
         <el-option :value="500" label="0.5 秒" />
         <el-option :value="900" label="0.9 秒" />
         <el-option :value="1500" label="1.5 秒" />
@@ -239,6 +240,7 @@
 
             <div class="tile-foot">
               <span class="mono ellipsis">{{ rtOf(dev.id).texts.join(' / ') || '—' }}</span>
+              <span v-if="rtOf(dev.id).ocrMs" class="dim">{{ rtOf(dev.id).ocrMs }} ms</span>
             </div>
           </div>
         </div>
@@ -651,6 +653,7 @@ const EMPTY_RT = Object.freeze({
   running: false,
   streaming: false,
   fps: 0,
+  ocrMs: 0,
   status: '',
   shot: '',
   dims: null,
@@ -1585,7 +1588,7 @@ function grabFrame(id) {
     // 还没解出第一帧时 canvas 是默认 300×150，别拿它去识别
     if (!canvas?.width || canvas.width < 240)
       return null
-    return { image: canvas.toDataURL('image/jpeg', 0.92), mime: 'image/jpeg' }
+    return { image: canvas.toDataURL('image/jpeg', 0.95), mime: 'image/jpeg' }
   }
   if (state.shot)
     return { image: state.shot, mime: 'image/jpeg' }
@@ -1661,8 +1664,10 @@ async function recognizeDevice(id) {
   if (!frame)
     return
 
+  const t0 = performance.now()
   try {
     const result = await api.recognize({ deviceId: id, image: frame.image, mime: frame.mime, rules })
+    state.ocrMs = Math.round(performance.now() - t0)
     state.texts = (result.texts || []).slice(0, 6).map(item => item.text)
     state.hits = (result.rules || []).filter(item => item.hit)
     for (const hit of state.hits) {
