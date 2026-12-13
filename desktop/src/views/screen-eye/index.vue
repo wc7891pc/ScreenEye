@@ -586,20 +586,28 @@ function deviceH(id) {
   return rt[id]?.dims?.h || deviceById(id).screenHeight || 1920
 }
 
+// 渲染期只读：模板里到处在调 rtOf()，绝对不能在这里往响应式对象里写东西，
+// 否则「渲染 → 改状态 → 再渲染」会自己转起来，界面直接卡死（选中设备就卡就是这样来的）。
+const EMPTY_RT = Object.freeze({
+  running: false,
+  streaming: false,
+  fps: 0,
+  status: '',
+  shot: '',
+  dims: null,
+  size: null,
+  hits: [],
+  texts: [],
+})
+
 function rtOf(id) {
-  if (!rt[id]) {
-    rt[id] = {
-      running: false,
-      streaming: false,
-      fps: 0,
-      status: '',
-      shot: '',
-      dims: null,
-      size: null,
-      hits: [],
-      texts: [],
-    }
-  }
+  return rt[id] || EMPTY_RT
+}
+
+// 真正要改状态时才用这个，保证状态对象先建好
+function ensureRt(id) {
+  if (!rt[id])
+    rt[id] = { ...EMPTY_RT, hits: [], texts: [] }
   return rt[id]
 }
 
@@ -661,7 +669,10 @@ function saveStore() {
 watch(() => store.devices, saveStore, { deep: true })
 
 watch(picked, (list) => {
-  list.forEach(rtOf)
+  list.forEach((id) => {
+    ensureRt(id)
+    bucket(id)
+  })
   if (!list.length) {
     activeId.value = ''
     return
@@ -797,8 +808,13 @@ function onRefreshClick() {
 }
 
 // ── 尺寸 / 布局 ─────────────────────────────────────────────
+// 注意：这几个 :ref 是内联函数，Vue 每次渲染都会重新调一次。
+// 所以这里必须是幂等的：元素没变就不做事，尺寸没变就不写状态，
+// 否则「渲染 → 写 size → 再次渲染 → 再写 size」会自我循环，界面立刻卡死。
 function setWrap(id, el) {
   if (el) {
+    if (wrapEls.get(id) === el)
+      return
     wrapEls.set(id, el)
     nextTick(() => fitTile(id))
   }
@@ -808,16 +824,19 @@ function setWrap(id, el) {
 }
 
 function setCanvas(id, el) {
-  if (el)
-    canvasEls.set(id, el)
-  else
+  if (el) {
+    if (canvasEls.get(id) !== el)
+      canvasEls.set(id, el)
+  }
+  else {
     canvasEls.delete(id)
+  }
 }
 
-function fitTile(id) {
+function fitTile(id, force = false) {
   const wrap = wrapEls.get(id)
-  const state = rt[id]
-  if (!wrap || !state)
+  const state = ensureRt(id)
+  if (!wrap)
     return
   const cw = wrap.clientWidth
   const ch = wrap.clientHeight
@@ -829,13 +848,14 @@ function fitTile(id) {
   const scale = Math.min(cw / w, ch / h) * ui.zoom
   const width = Math.max(72, Math.round(w * scale))
   const height = Math.max(72, Math.round(h * scale))
+  const left = width > cw ? 0 : Math.round((cw - width) / 2)
+  const top = height > ch ? 0 : Math.round((ch - height) / 2)
 
-  state.size = {
-    w: width,
-    h: height,
-    left: width > cw ? 0 : Math.round((cw - width) / 2),
-    top: height > ch ? 0 : Math.round((ch - height) / 2),
-  }
+  const prev = state.size
+  if (!force && prev && prev.w === width && prev.h === height && prev.left === left && prev.top === top)
+    return
+
+  state.size = { w: width, h: height, left, top }
 }
 
 function refitAll() {
@@ -1196,7 +1216,7 @@ function prepareCanvas(id) {
 }
 
 async function startDevice(id) {
-  const state = rtOf(id)
+  const state = ensureRt(id)
   if (state.running)
     return
 
@@ -1239,7 +1259,7 @@ async function startDevice(id) {
 }
 
 async function startShotLoop(id) {
-  const state = rtOf(id)
+  const state = ensureRt(id)
   state.running = true
   state.streaming = false
   state.status = '截图模式'

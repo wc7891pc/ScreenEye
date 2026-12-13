@@ -27,7 +27,7 @@ const args = process.argv.slice(2)
 const target = path.resolve(args.find(a => !a.startsWith('--')) || process.cwd())
 const dry = args.includes('--dry')
 const nameArg = args.find(a => a.startsWith('--name='))
-const APP_VERSION = '2.1.2'
+const APP_VERSION = '2.1.3'
 const productName = nameArg ? nameArg.slice('--name='.length).replace(/^["']|["']$/g, '') : 'ScreenEye'
 
 const changes = []
@@ -226,7 +226,7 @@ patch(
 // 让安装包文件名、控制面板里的版本、更新检查用的版本三者一致。
 patch(
   path.join(target, 'desktop/package.json'),
-  '打包版本号：2.1.2',
+  '打包版本号：2.1.3',
   (code) => {
     const data = JSON.parse(code)
     if (data.version === APP_VERSION)
