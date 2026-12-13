@@ -485,11 +485,13 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useDeviceStore } from '$/store/device/index.js'
 import { codecString, findSps } from '../../../electron/middleware/screene/avc.js'
 import { APP_VERSION } from '../../../electron/middleware/screene/version.js'
 
 const api = window.$preload?.screene
-const adb = window.$preload?.adb
+// 设备列表直接用「设备」页那份数据（pinia store），保证两边看到的设备、备注名、在线状态完全一致
+const deviceStore = useDeviceStore()
 
 // ── 基础状态 ────────────────────────────────────────────────
 const devices = ref([])
@@ -571,8 +573,9 @@ function labelOf(id) {
 }
 
 function label(dev) {
+  const tag = dev.online ? '' : '（离线）'
   const size = dev.screenWidth ? ` · ${dev.screenWidth}×${dev.screenHeight}` : ''
-  return `${dev.id}${size}`
+  return `${dev.name || dev.id}${tag} · ${dev.id}${size}`
 }
 
 function deviceW(id) {
@@ -677,12 +680,42 @@ watch(activeId, (id) => {
   nextTick(refitAll)
 })
 
-// ── 设备列表 ────────────────────────────────────────────────
-// 刷新可能因为 adb 没起来而永远不返回，所以这里带超时 + 可取消 + 防重入：
-// 连续点不会叠加请求，刷新途中再点一次就是「取消刷新」，不会再出现转圈转到退不出去的死状态。
-let refreshToken = 0
+// 「设备」页刷新 / 增删设备后，慧眼这边的下拉跟着变，不会两边对不上
+watch(() => deviceStore.list, () => {
+  const before = devices.value.length
+  const total = syncFromStore()
+  if (total !== before)
+    log(`设备列表已同步：${total} 台`)
+}, { deep: true })
 
-const REFRESH_TIMEOUT = 8000
+// ── 设备列表 ────────────────────────────────────────────────
+// 设备来源和「设备」页完全一致：都用 pinia 里的 device store（含备注名、离线状态），
+// 不再自己单独去调 adb —— 以前两边各调一次 adb，未在线的设备会被 screene 这层过滤掉，
+// 于是设备页勾了、慧眼里却是空的；两路 adb 并发也容易把主进程顶住，表现就是整个程序点不动。
+let refreshToken = 0
+let lastNoPickHint = 0
+
+const REFRESH_TIMEOUT = 10000
+
+const OFFLINE_STATUS = ['offline', 'unauthorized', 'unknown']
+
+function normalizeDevice(item) {
+  const status = item.status || item.type || ''
+  return {
+    id: item.id,
+    name: item.remark || item.name || item.id,
+    status,
+    online: !OFFLINE_STATUS.includes(status),
+    screenWidth: item.screenWidth || null,
+    screenHeight: item.screenHeight || null,
+  }
+}
+
+function syncFromStore() {
+  const list = Array.isArray(deviceStore.list) ? deviceStore.list : []
+  devices.value = list.map(normalizeDevice)
+  return devices.value.length
+}
 
 function cancelRefresh(silent = false) {
   if (!loadingDevices.value)
@@ -720,28 +753,38 @@ async function loadDevices(options = {}) {
   if (loadingDevices.value)
     return
 
-  if (manual && !picked.value.length) {
+  if (manual && !picked.value.length && Date.now() - lastNoPickHint > 15000) {
+    lastNoPickHint = Date.now()
     ElMessage.warning('还没勾选设备：这次只刷新设备列表，勾选设备后刷新会顺带重连画面')
     log('未勾选设备，只刷新设备列表')
+  }
+
+  // 先把「设备」页已有的列表立刻镜像过来，刷新只是为了发现新设备，不会让列表先变空
+  syncFromStore()
+
+  // 上去就自动同步时，如果 store 里已经有设备，就不再额外打一次 adb，避免和「设备」页抢
+  if (!manual && devices.value.length) {
+    log(`设备 ${devices.value.length} 台（与「设备」页同步）`)
+    return
   }
 
   const token = ++refreshToken
   loadingDevices.value = true
 
   try {
-    const raw = adb?.getDeviceList?.()
-    const list = await withTimeout(raw, REFRESH_TIMEOUT, '读取设备列表超时（adb 可能没起来）')
+    await withTimeout(deviceStore.getList(), REFRESH_TIMEOUT, '读取设备列表超时（adb 可能没起来）')
     if (token !== refreshToken)
       return
-    devices.value = Array.isArray(list) ? list : (list?.list || [])
-    if (!picked.value.length && devices.value.length === 1)
-      picked.value = [devices.value[0].id]
-    log(`设备 ${devices.value.length} 台`)
+    const total = syncFromStore()
+    const online = devices.value.filter(item => item.online).length
+    if (total && devices.value.length && !picked.value.length && devices.value.filter(item => item.online).length === 1)
+      picked.value = [devices.value.find(item => item.online).id]
+    log(`设备 ${total} 台（在线 ${online} 台）`)
   }
   catch (error) {
     if (token !== refreshToken)
       return
-    log(`读取设备失败：${error.message}（可点「取消刷新」退出，或检查数据线 / 无线调试）`, 'bad')
+    log(`读取设备失败：${error.message}（可再点一次「取消刷新」退出，或检查数据线 / 无线调试）`, 'bad')
   }
   finally {
     if (token === refreshToken)
@@ -1117,6 +1160,10 @@ async function toggleDevice(dev) {
 
 async function startAll() {
   const list = picked.value.length ? picked.value : devices.value.map(item => item.id)
+  if (!list.length) {
+    ElMessage.warning('先在上面勾选要投屏的设备')
+    return
+  }
   for (const id of list)
     await startDevice(id)
 }
@@ -1152,6 +1199,14 @@ async function startDevice(id) {
   const state = rtOf(id)
   if (state.running)
     return
+
+  const dev = deviceById(id)
+  if (dev.online === false) {
+    ElMessage.warning(`「${dev.name || id}」当前离线，先连上数据线或无线调试再投屏`)
+    log(`${labelOf(id)} 离线，跳过`, 'bad')
+    return
+  }
+
   state.running = true
   state.status = '连接中'
 
