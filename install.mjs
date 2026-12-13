@@ -236,6 +236,114 @@ patch(
   },
 )
 
+// ---------------------------------------------------------------- 9. 品牌图标
+// 用仓库 assets/ 里的慧眼图标覆盖上游那一套（exe、安装器、任务栏、托盘、界面 logo）
+const iconIco = path.join(HERE, 'assets/icon.ico')
+const iconPng = path.join(HERE, 'assets/icon.png')
+if (fs.existsSync(iconIco) && fs.existsSync(iconPng)) {
+  const iconTargets = [
+    ['desktop/electron/resources/build/logo.ico', iconIco],
+    ['desktop/electron/resources/build/logo.png', iconPng],
+    ['desktop/electron/resources/build/logo@1024x1024.png', iconPng],
+    ['desktop/public/logo.ico', iconIco],
+    ['desktop/electron/resources/extra/win/tray/icon.ico', iconIco],
+    ['desktop/electron/resources/extra/win/tray/icon.png', iconPng],
+  ]
+  let n = 0
+  for (const [rel, src] of iconTargets) {
+    const dest = path.join(target, rel)
+    if (!fs.existsSync(path.dirname(dest)))
+      continue
+    if (sameFile(src, dest))
+      continue
+    if (!dry)
+      fs.copyFileSync(src, dest)
+    n += 1
+  }
+  if (n) {
+    changes.push(`品牌图标（${n} 个文件）`)
+    console.log(`+ 品牌图标：${n} 个文件`)
+  }
+  else {
+    console.log('· 品牌图标：已是最新，跳过')
+  }
+}
+else {
+  console.log('· 仓库里没找到 assets/icon.ico 或 assets/icon.png，跳过换图标')
+}
+
+// ---------------------------------------------------------------- 10. 更新页
+const aboutSrc = path.join(HERE, 'desktop/src/views/about/index.vue')
+if (fs.existsSync(aboutSrc)) {
+  const aboutDest = path.join(target, 'desktop/src/views/about/index.vue')
+  must(fs.existsSync(path.dirname(aboutDest)), '上游没有 desktop/src/views/about 目录，版本可能不同')
+  if (!sameFile(aboutSrc, aboutDest)) {
+    if (!dry)
+      fs.copyFileSync(aboutSrc, aboutDest)
+    changes.push('「关于」页改成「更新」页')
+    console.log('+ 「关于」页改成「更新」页')
+  }
+  else {
+    console.log('· 更新页：已是最新，跳过')
+  }
+}
+
+// ---------------------------------------------------------------- 11. 去掉上游更新弹窗
+patch(
+  path.join(target, 'desktop/src/layouts/default/index.vue'),
+  '去掉上游（escrcpy）自带的更新弹窗',
+  (code) => {
+    let out = code
+    out = out.replace(/\n\s*<AppUpdateDialog \/>/, '')
+    out = out.replace(/\nimport AppUpdateDialog from '\$\/hooks\/use-app-update\/dialog\.vue'/, '')
+    return out
+  },
+)
+
+// ---------------------------------------------------------------- 12. 窗口标题
+patch(
+  path.join(target, 'desktop/index.html'),
+  '窗口标题改为 ScreenEye 慧眼屏幕助手',
+  code => code.replace(/<title>[^<]*<\/title>/, '<title>ScreenEye 慧眼屏幕助手</title>'),
+)
+
+// ---------------------------------------------------------------- 13. 菜单名「关于」→「更新」
+const aboutWords = { 'zh-CN.json': '更新', 'en-US.json': 'Updates' }
+for (const [file, word] of Object.entries(aboutWords)) {
+  const full = path.join(localesDir, file)
+  if (!fs.existsSync(full))
+    continue
+  patch(full, `语言包 ${file} 菜单「关于」改成「更新」`, (text) => {
+    let data
+    try {
+      data = JSON.parse(text)
+    }
+    catch {
+      return text
+    }
+    if (data['menus.about.name'] === word)
+      return text
+    data['menus.about.name'] = word
+    return `${JSON.stringify(data, null, 2)}\n`
+  })
+}
+
+// ---------------------------------------------------------------- 14. 一键安装（NSIS）
+patch(
+  path.join(target, 'desktop/build/platform-win.js'),
+  'Windows 只出 x64 一键安装包',
+  (code) => {
+    let out = code
+    if (!out.includes(`oneClick: true`)) {
+      out = out.replace(
+        /oneClick: false,\n(\s*)perMachine: false,\n\s*allowToChangeInstallationDirectory: true,/,
+        `oneClick: true,\n$1perMachine: false,\n$1createDesktopShortcut: true,\n$1createStartMenuShortcut: true,\n$1runAfterFinish: true,`,
+      )
+    }
+    return out
+  },
+)
+
 // ---------------------------------------------------------------- 收尾
 console.log('')
 if (!changes.length)
