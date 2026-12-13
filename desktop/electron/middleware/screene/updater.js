@@ -95,9 +95,9 @@ export function compareVersion(a, b) {
 }
 
 function pickInstaller(assets = []) {
+  // 只认 Windows 安装包：桌面上不能拿 APK 当安装器自动跑
   return assets.find(item => /setup.*\.exe$/i.test(item.name))
     || assets.find(item => /\.exe$/i.test(item.name))
-    || assets.find(item => /\.apk$/i.test(item.name))
     || null
 }
 
