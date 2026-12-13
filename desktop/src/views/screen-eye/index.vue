@@ -20,8 +20,12 @@
         />
       </el-select>
 
-      <el-button :loading="loadingDevices" @click="loadDevices">
-        刷新设备
+      <el-button
+        :type="loadingDevices ? 'warning' : 'default'"
+        :plain="loadingDevices"
+        @click="onRefreshClick"
+      >
+        {{ loadingDevices ? '取消刷新' : '刷新设备' }}
       </el-button>
 
       <el-button type="primary" @click="startAll">
@@ -674,25 +678,79 @@ watch(activeId, (id) => {
 })
 
 // ── 设备列表 ────────────────────────────────────────────────
-async function loadDevices() {
+// 刷新可能因为 adb 没起来而永远不返回，所以这里带超时 + 可取消 + 防重入：
+// 连续点不会叠加请求，刷新途中再点一次就是「取消刷新」，不会再出现转圈转到退不出去的死状态。
+let refreshToken = 0
+
+const REFRESH_TIMEOUT = 8000
+
+function cancelRefresh(silent = false) {
+  if (!loadingDevices.value)
+    return false
+  refreshToken += 1 // 让还在飞的请求结果作废
+  loadingDevices.value = false
+  if (!silent)
+    log('已取消刷新')
+  return true
+}
+
+function withTimeout(promise, ms, message) {
+  let timer
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer))
+}
+
+async function loadDevices(options = {}) {
+  const manual = options === true || Boolean(options?.manual)
+
   if (!api) {
     log('桥接没加载，先重启应用', 'bad')
     return
   }
+
+  // 手动点击：正在刷新时这一下就是取消
+  if (manual && loadingDevices.value) {
+    cancelRefresh()
+    return
+  }
+
+  // 已经在刷新（自动调用 / 连点）就不重复发起
+  if (loadingDevices.value)
+    return
+
+  if (manual && !picked.value.length) {
+    ElMessage.warning('还没勾选设备：这次只刷新设备列表，勾选设备后刷新会顺带重连画面')
+    log('未勾选设备，只刷新设备列表')
+  }
+
+  const token = ++refreshToken
   loadingDevices.value = true
+
   try {
-    const list = await adb.getDeviceList()
+    const raw = adb?.getDeviceList?.()
+    const list = await withTimeout(raw, REFRESH_TIMEOUT, '读取设备列表超时（adb 可能没起来）')
+    if (token !== refreshToken)
+      return
     devices.value = Array.isArray(list) ? list : (list?.list || [])
     if (!picked.value.length && devices.value.length === 1)
       picked.value = [devices.value[0].id]
     log(`设备 ${devices.value.length} 台`)
   }
   catch (error) {
-    log(`读取设备失败：${error.message}`, 'bad')
+    if (token !== refreshToken)
+      return
+    log(`读取设备失败：${error.message}（可点「取消刷新」退出，或检查数据线 / 无线调试）`, 'bad')
   }
   finally {
-    loadingDevices.value = false
+    if (token === refreshToken)
+      loadingDevices.value = false
   }
+}
+
+function onRefreshClick() {
+  loadDevices({ manual: true })
 }
 
 // ── 尺寸 / 布局 ─────────────────────────────────────────────
@@ -1681,6 +1739,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  cancelRefresh(true)
   clearInterval(recogTimer)
   clearInterval(fpsTimer)
   for (const id of Object.keys(rt))
