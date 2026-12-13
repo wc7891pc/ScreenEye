@@ -88,6 +88,9 @@
     <!-- ── 工具条 ───────────────────────────────────────────── -->
     <div class="bar bar--tools">
       <el-radio-group v-model="ui.tool" size="small">
+        <el-radio-button value="control">
+          直控设备
+        </el-radio-button>
         <el-radio-button value="coord">
           取坐标
         </el-radio-button>
@@ -101,6 +104,19 @@
           指定点击点
         </el-radio-button>
       </el-radio-group>
+
+      <template v-if="ui.tool === 'control'">
+        <el-button size="small" :disabled="!activeId" @click="sendKey('back')">
+          返回
+        </el-button>
+        <el-button size="small" :disabled="!activeId" @click="sendKey('home')">
+          主页
+        </el-button>
+        <el-button size="small" :disabled="!activeId" @click="sendKey('recents')">
+          多任务
+        </el-button>
+        <span class="dim">左键点/拖、右键返回、滚轮上下滑</span>
+      </template>
 
       <el-button size="small" :type="rec.on ? 'danger' : 'default'" @click="toggleRec">
         {{ rec.on ? `停止录制（${rec.n} 步）` : '录制动作' }}
@@ -180,6 +196,8 @@
                 @mousemove="onMove($event, dev.id)"
                 @mouseup="onUp($event, dev.id)"
                 @mouseleave="onLeave(dev.id)"
+                @contextmenu.prevent="onContext(dev.id)"
+                @wheel.prevent="onWheel($event, dev.id)"
               >
                 <canvas v-show="rtOf(dev.id).streaming" :ref="el => setCanvas(dev.id, el)" />
 
@@ -232,9 +250,42 @@
           <b class="ellipsis">{{ activeId ? labelOf(activeId) : '未选择设备' }}</b>
           <span class="dim">的规则</span>
           <span class="grow" />
-          <el-button size="small" @click="addRule">
-            新增
-          </el-button>
+          <el-dropdown trigger="click" @command="addRule">
+            <el-button size="small" type="primary" :disabled="!activeId">
+              新增 ▾
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="text-hit">
+                  看到文字就动手（点文字）
+                </el-dropdown-item>
+                <el-dropdown-item command="image-hit">
+                  看到图就动手（点图）
+                </el-dropdown-item>
+                <el-dropdown-item command="timer-hit">
+                  看到秒数就动手（点数字）
+                </el-dropdown-item>
+                <el-dropdown-item command="text-point" divided>
+                  看到文字就点指定某一处
+                </el-dropdown-item>
+                <el-dropdown-item command="image-point">
+                  看到图就点指定某一处
+                </el-dropdown-item>
+                <el-dropdown-item command="timer-point">
+                  看到秒数停就点指定某一处
+                </el-dropdown-item>
+                <el-dropdown-item command="play" divided>
+                  命中后播放录制好的动作
+                </el-dropdown-item>
+                <el-dropdown-item command="record">
+                  马上录制动作
+                </el-dropdown-item>
+                <el-dropdown-item command="blank" divided>
+                  空白规则（自己配）
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
 
         <div v-if="!activeId" class="panel-empty dim">
@@ -256,9 +307,16 @@
             <div class="rule-top">
               <el-switch v-model="rule.enabled" size="small" />
               <el-input v-model="rule.name" size="small" placeholder="规则名" class="flex-1" />
-              <el-tag size="small" :type="tagType(rule.type)">
-                {{ typeLabel(rule.type) }}
-              </el-tag>
+              <el-select
+                v-model="rule.type"
+                size="small"
+                class="!w-24"
+                @change="onRuleTypeChange(rule)"
+              >
+                <el-option value="text" label="看文字" />
+                <el-option value="image" label="找图" />
+                <el-option value="timer" label="看秒数" />
+              </el-select>
               <el-button size="small" text type="danger" @click.stop="removeRule(rule)">
                 删除
               </el-button>
@@ -312,17 +370,18 @@
 
             <div class="rule-row">
               <span class="dim">命中后</span>
-              <el-select v-model="rule.action" size="small" class="!w-28">
+              <el-select v-model="rule.action" size="small" class="!w-32">
                 <el-option value="notice" label="只提醒" />
-                <el-option value="tap" label="点一下" />
+                <el-option value="tap" label="点命中位置" />
+                <el-option value="point" label="点指定某一处" />
                 <el-option value="play" label="播放动作" />
               </el-select>
 
-              <template v-if="rule.action === 'tap'">
+              <template v-if="rule.action === 'point'">
                 <span v-if="rule.tapPoint" class="mono dim">
                   {{ Math.round(rule.tapPoint.x * 1000) / 10 }}%, {{ Math.round(rule.tapPoint.y * 1000) / 10 }}%
                 </span>
-                <span v-else class="dim">点命中位置</span>
+                <span v-else class="dim">还没取点</span>
                 <el-button size="small" text @click.stop="pickTapPoint(rule)">
                   取点
                 </el-button>
@@ -513,7 +572,7 @@ const ui = reactive({
   zoom: 1,
   autoTap: true,
   interval: 900,
-  tool: 'coord',
+  tool: 'control',
   showOverlay: true,
 })
 
@@ -647,7 +706,7 @@ function loadStore() {
     const data = JSON.parse(raw)
     for (const [id, value] of Object.entries(data.devices || {})) {
       store.devices[id] = {
-        rules: Array.isArray(value.rules) ? value.rules : [],
+        rules: Array.isArray(value.rules) ? value.rules.map(normalizeRule) : [],
         actions: Array.isArray(value.actions) ? value.actions : [],
       }
     }
@@ -911,7 +970,17 @@ function dragStyle() {
 }
 
 // ── 指针交互：取坐标 / 圈区域 / 截模板 / 取点 / 录制 ──────────
-const drag = reactive({ id: '', active: false, moved: false, x0: 0, y0: 0, x1: 0, y1: 0 })
+const drag = reactive({
+  id: '',
+  active: false,
+  moved: false,
+  x0: 0,
+  y0: 0,
+  x1: 0,
+  y1: 0,
+  t0: 0,          // 按下时间，用来区分点按 / 长按
+  longFired: false, // 长按已经发出去，抬手时别再当单击
+})
 
 function posOf(event, id) {
   const el = event.currentTarget
@@ -929,16 +998,103 @@ function dragBox() {
   return { x, y, w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) }
 }
 
+// ── 鼠标直控：把画面上的点按 / 拖动 / 右键 / 滚轮翻译成 adb 指令 ──
+const KEYCODES = { back: 4, home: 3, recents: 187 }
+
+function devPoint(id, nx, ny) {
+  return {
+    x: Math.round(Math.min(1, Math.max(0, nx)) * deviceW(id)),
+    y: Math.round(Math.min(1, Math.max(0, ny)) * deviceH(id)),
+  }
+}
+
+function deviceTap(id, nx, ny) {
+  if (!api?.tap)
+    return
+  const p = devPoint(id, nx, ny)
+  api.tap(id, p.x, p.y).catch(error => log(`点击失败：${error.message}`, 'bad'))
+}
+
+function deviceSwipe(id, x0, y0, x1, y1, ms = 260) {
+  if (!api?.swipe)
+    return
+  const a = devPoint(id, x0, y0)
+  const b = devPoint(id, x1, y1)
+  api.swipe(id, a.x, a.y, b.x, b.y, ms).catch(error => log(`滑动失败：${error.message}`, 'bad'))
+}
+
+function sendKey(key) {
+  const id = activeId.value || picked.value[0]
+  if (!id) {
+    log('先点一台设备', 'warn')
+    return
+  }
+  const code = KEYCODES[key] || 4
+  api.keyEvent(id, code)
+    .then(() => log(`${labelOf(id)} 发送${key === 'back' ? '返回' : key === 'home' ? '主页' : '多任务'}键`))
+    .catch(error => log(`按键失败：${error.message}`, 'bad'))
+}
+
+// 长按：700ms 内没挪动就算长按（scrcpy/adb 用同点 swipe 模拟）
+let longTimer = null
+function clearLongTimer() {
+  if (longTimer) {
+    clearTimeout(longTimer)
+    longTimer = null
+  }
+}
+
+function armLongPress(id, nx, ny) {
+  clearLongTimer()
+  if (ui.tool !== 'control')
+    return
+  longTimer = setTimeout(() => {
+    longTimer = null
+    if (!drag.active || drag.moved || drag.id !== id)
+      return
+    drag.longFired = true
+    const p = devPoint(id, nx, ny)
+    if (!api?.swipe)
+      return
+    api.swipe(id, p.x, p.y, p.x, p.y, 800).catch(() => {})
+    log(`${labelOf(id)} 长按 ${p.x}, ${p.y}`)
+  }, 700)
+}
+
 function onDown(event, id) {
   activeId.value = id
+  // 右键留给"返回"，别把它当成一次点按
+  if (event.button !== 0)
+    return
   const pos = posOf(event, id)
   drag.id = id
   drag.active = true
   drag.moved = false
+  drag.longFired = false
+  drag.t0 = Date.now()
   drag.x0 = pos.x
   drag.y0 = pos.y
   drag.x1 = pos.x
   drag.y1 = pos.y
+  armLongPress(id, pos.x, pos.y)
+}
+
+function onContext(id) {
+  // 右键 = 安卓返回键，直控时不用再去找按钮
+  if (ui.tool !== 'control' || !api?.keyEvent)
+    return
+  activeId.value = id
+  api.keyEvent(id, KEYCODES.back)
+    .then(() => log(`${labelOf(id)} 返回`))
+    .catch(error => log(`返回失败：${error.message}`, 'bad'))
+}
+
+function onWheel(event, id) {
+  if (ui.tool !== 'control' || !api?.swipe)
+    return
+  // 滚轮向上 = 手指往下拉（页面往前翻）
+  const dir = event.deltaY > 0 ? -1 : 1
+  deviceSwipe(id, 0.5, 0.5, 0.5, 0.5 + dir * 0.22, 180)
 }
 
 function onMove(event, id) {
@@ -952,8 +1108,10 @@ function onMove(event, id) {
 }
 
 function onLeave(id) {
-  if (drag.active && drag.id === id && !drag.moved)
+  if (drag.active && drag.id === id && !drag.moved) {
     drag.active = false
+    clearLongTimer()
+  }
 }
 
 async function onUp(event, id) {
@@ -968,7 +1126,10 @@ async function onUp(event, id) {
   const deviceY = Math.round(pos.y * deviceH(id))
   const box = dragBox()
   const moved = drag.moved
+  const longFired = drag.longFired
   drag.moved = false
+  drag.longFired = false
+  clearLongTimer()
 
   // 录制优先：这次操作先记下来
   if (rec.on && rec.id === id) {
@@ -976,16 +1137,27 @@ async function onUp(event, id) {
       pushRec({
         deviceId: id,
         type: 'swipe',
-        x1: Math.round(box.x * deviceW(id)),
-        y1: Math.round(box.y * deviceH(id)),
-        x2: Math.round((box.x + box.w) * deviceW(id)),
-        y2: Math.round((box.y + box.h) * deviceH(id)),
+        x1: Math.round(drag.x0 * deviceW(id)),
+        y1: Math.round(drag.y0 * deviceH(id)),
+        x2: Math.round(pos.x * deviceW(id)),
+        y2: Math.round(pos.y * deviceH(id)),
         ms: 300,
       })
     }
     else {
       pushRec({ deviceId: id, type: 'tap', x: deviceX, y: deviceY })
     }
+  }
+
+  // 直控设备：鼠标怎么动，手机就怎么动
+  if (ui.tool === 'control') {
+    if (longFired)
+      return
+    if (moved && (box.w > 0.02 || box.h > 0.02))
+      deviceSwipe(id, drag.x0, drag.y0, pos.x, pos.y, Math.min(1200, Math.max(120, Date.now() - drag.t0)))
+    else
+      deviceTap(id, pos.x, pos.y)
+    return
   }
 
   if (!moved) {
@@ -1034,7 +1206,7 @@ function applyTapPoint(box) {
     log('先选一条规则再取点', 'warn')
     return
   }
-  rule.action = 'tap'
+  rule.action = 'point'
   rule.tapPoint = {
     x: Number((box.x + box.w / 2).toFixed(4)),
     y: Number((box.y + box.h / 2).toFixed(4)),
@@ -1448,12 +1620,20 @@ function payloadRules(id) {
 
 function fireAction(id, rule, hit) {
   const dims = { w: deviceW(id), h: deviceH(id) }
-  if (rule.action === 'tap') {
-    const point = rule.tapPoint
-      ? { x: rule.tapPoint.x * dims.w, y: rule.tapPoint.y * dims.h }
-      : (hit.point ? { x: hit.point[0], y: hit.point[1] } : null)
-    if (!point)
+  if (rule.action === 'tap' || rule.action === 'point') {
+    let point = null
+    if (rule.action === 'point')
+      point = rule.tapPoint ? { x: rule.tapPoint.x * dims.w, y: rule.tapPoint.y * dims.h } : null
+    else
+      point = hit.point ? { x: hit.point[0], y: hit.point[1] } : null
+
+    // 没取点就退到命中位置，总比什么都不干强
+    if (!point && hit.point)
+      point = { x: hit.point[0], y: hit.point[1] }
+    if (!point) {
+      log(`「${rule.name}」还没取点，先点规则里的「取点」`, 'warn')
       return
+    }
     const x = Math.round(point.x)
     const y = Math.round(point.y)
     api.tap(id, x, y)
@@ -1544,6 +1724,12 @@ async function refreshService() {
   }
 }
 
+function noteServiceBackends() {
+  if (service.ready && !service.backends.length) {
+    log('识别服务起来了，但没装 OCR 后端（rapidocr_onnxruntime）。找图能用，认文字/秒数需要先在 service 目录跑 pip install -r requirements.txt', 'warn')
+  }
+}
+
 async function toggleService() {
   serviceBusy.value = true
   try {
@@ -1552,6 +1738,7 @@ async function toggleService() {
     await api.startService()
     await refreshService()
     log(service.ready ? `识别服务就绪 :${service.port}` : '识别服务没起来', service.ready ? 'ok' : 'bad')
+    noteServiceBackends()
   }
   catch (error) {
     log(`服务启动失败：${error.message}`, 'bad')
@@ -1562,30 +1749,84 @@ async function toggleService() {
 }
 
 // ── 规则操作 ────────────────────────────────────────────────
-function addRule() {
+// 「新增」下拉里的六种常用组合，选完就能直接跑
+const RULE_PRESETS = {
+  'text-hit': { type: 'text', action: 'tap', name: '看到文字就动手' },
+  'image-hit': { type: 'image', action: 'tap', name: '看到图就动手' },
+  'timer-hit': { type: 'timer', action: 'tap', name: '看到秒数就动手' },
+  'text-point': { type: 'text', action: 'point', name: '看到文字点指定处' },
+  'image-point': { type: 'image', action: 'point', name: '看到图点指定处' },
+  'timer-point': { type: 'timer', action: 'point', name: '秒数停点指定处' },
+  play: { type: 'text', action: 'play', name: '命中播放动作' },
+  blank: { type: 'text', action: 'notice', name: '新规则' },
+}
+
+function addRule(presetKey = 'blank') {
   if (!activeId.value) {
     log('先点一台设备', 'warn')
     return
   }
+  if (presetKey === 'record') {
+    toggleRec()
+    return
+  }
+  const preset = RULE_PRESETS[presetKey] || RULE_PRESETS.blank
   const rules = rulesOf(activeId.value)
   ruleSeq += 1
   const rule = {
     id: `rule-${Date.now()}-${ruleSeq}`,
-    name: `规则 ${rules.length + 1}`,
+    name: `${preset.name} ${rules.length + 1}`,
     enabled: true,
-    type: 'text',
+    type: preset.type,
     text: '',
     still: 2,
     threshold: 0.82,
     region: null,
     regionText: '',
-    action: 'notice',
+    action: preset.action,
     tapPoint: null,
     scriptId: '',
     once: true,
   }
   rules.push(rule)
   currentRuleId.value = rule.id
+
+  if (rule.type === 'image') {
+    ui.tool = 'template'
+    log(`「${rule.name}」：在画面上框住要找的图案`)
+  }
+  else if (rule.type === 'timer') {
+    log(`「${rule.name}」：框选倒计时所在的区域，数字停住就动手`)
+  }
+  else if (rule.action === 'point') {
+    ui.tool = 'tap'
+    log(`「${rule.name}」：在画面上点一下要点的地方`)
+  }
+  else if (rule.action === 'play') {
+    log(`「${rule.name}」：先在下面动作库录一段，再在规则里选它`)
+  }
+  else {
+    log(`「${rule.name}」：填上要等的文字`)
+  }
+}
+
+function onRuleTypeChange(rule) {
+  if (rule.type === 'image' && !rule.template) {
+    ui.tool = 'template'
+    currentRuleId.value = rule.id
+    log('在画面上框住要找的图案')
+  }
+  if (rule.type !== 'image')
+    rule.template = ''
+}
+
+// 老版本存下来的规则：action 只有 tap，用 tapPoint 区分是"点命中"还是"点指定"
+function normalizeRule(rule) {
+  if (!rule.action)
+    rule.action = 'notice'
+  if (rule.action === 'tap' && rule.tapPoint)
+    rule.action = 'point'
+  return rule
 }
 
 function removeRule(rule) {
@@ -1658,17 +1899,9 @@ function pickRegion(rule) {
 
 function pickTapPoint(rule) {
   currentRuleId.value = rule.id
-  rule.action = 'tap'
+  rule.action = 'point'
   ui.tool = 'tap'
   log('在画面上点一下要点的位置')
-}
-
-function typeLabel(type) {
-  return type === 'text' ? '文字' : type === 'timer' ? '秒数' : '找图'
-}
-
-function tagType(type) {
-  return type === 'text' ? 'success' : type === 'timer' ? 'warning' : 'info'
 }
 
 // ── 检查更新（v2.1 加回） ───────────────────────────────────
@@ -1785,6 +2018,21 @@ onMounted(async () => {
   loadStore()
   await loadDevices()
   await refreshService()
+
+  // 识别服务（OCR / 找图）后台拉起来：装好就能直接用，失败也不影响看画面
+  if (!service.ready) {
+    setTimeout(async () => {
+      try {
+        await api.startService()
+        await refreshService()
+        log(service.ready ? `识别服务就绪 :${service.port}` : '识别服务没起来，点「启动」看日志', service.ready ? 'ok' : 'warn')
+        noteServiceBackends()
+      }
+      catch (error) {
+        log(`识别服务启动失败：${error.message}`, 'bad')
+      }
+    }, 1500)
+  }
 
   offVideo = api.onVideo(handlePacket)
   scheduleRecognition()

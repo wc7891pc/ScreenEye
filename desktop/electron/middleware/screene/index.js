@@ -208,6 +208,17 @@ async function tap(deviceId, x, y) {
   return { ok: true, cmd, stdout: String(res?.stdout || '').trim() }
 }
 
+async function keyEvent(deviceId, code) {
+  if (!deviceId)
+    throw new Error('没有选择设备')
+  const key = Math.round(Number(code) || 0)
+  if (!key)
+    throw new Error('按键码不对')
+  const cmd = `input keyevent ${key}`
+  const res = await adb.deviceShell(deviceId, cmd)
+  return { ok: true, cmd, stdout: String(res?.stdout || '').trim() }
+}
+
 async function swipe(deviceId, x1, y1, x2, y2, duration = 300) {
   if (!deviceId)
     throw new Error('没有选择设备')
@@ -411,7 +422,8 @@ async function startService() {
       service.error = `识别服务退出了（code ${code}）`
   })
 
-  const deadline = Date.now() + 20000
+  // 首次要加载 OCR 模型，慢机器上 20 秒不够，给到 60 秒
+  const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
     // eslint-disable-next-line no-await-in-loop
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -429,7 +441,7 @@ async function startService() {
     }
   }
 
-  throw new Error(`识别服务 20 秒内没有就绪：${service.logs.slice(-3).join(' ')}`)
+  throw new Error(`识别服务 60 秒内没有就绪：${service.logs.slice(-6).join(' ').slice(-600)}`)
 }
 
 async function stopService() {
@@ -515,6 +527,7 @@ export default {
   shot,
   tap,
   swipe,
+  keyEvent,
   recognize,
   resetState,
   startService,

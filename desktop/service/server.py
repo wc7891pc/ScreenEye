@@ -30,14 +30,44 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 
-import numpy as np
-
-from engine import BridgeOcr
-from imageutil import decode_image as _decode_image
-from rules_engine import RuleRunner
-
-SERVICE_VERSION = "1.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# 安装包里的 Python 可能是"嵌入式发行版"（目录下有 python3xx._pth）。
+# 那种模式等于自带 -I（隔离模式），解释器不会把脚本所在目录放进 sys.path，
+# 于是这里的 `from engine import ...` 就会报 ModuleNotFoundError: engine。
+# 自己补一行，普通 Python 和嵌入式 Python 都能跑。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+
+def _import_local():
+    """导入同目录模块；失败时把诊断信息打出来（父进程会显示在面板日志里）。"""
+    try:
+        from engine import BridgeOcr
+        from imageutil import decode_image as _decode
+        from rules_engine import RuleRunner
+        return BridgeOcr, _decode, RuleRunner
+    except ModuleNotFoundError as exc:
+        missing = getattr(exc, "name", "") or ""
+        have = ""
+        try:
+            have = ", ".join(sorted(n for n in os.listdir(HERE) if n.endswith(".py")))
+        except Exception:  # noqa: BLE001
+            pass
+        if missing in ("numpy", "cv2", "onnxruntime", "rapidocr_onnxruntime"):
+            sys.stderr.write(
+                "[screene] 缺少依赖 %s。请在 service 目录执行：python -m pip install -r requirements.txt\n" % missing
+            )
+        else:
+            sys.stderr.write(
+                "[screene] 找不到同目录模块 %s（service 目录：%s，现有 .py：%s）\n" % (missing, HERE, have)
+            )
+        raise
+
+
+BridgeOcr, _decode_image, RuleRunner = _import_local()
+
+SERVICE_VERSION = "1.1.0"
 
 OCR = BridgeOcr()
 RUNNER = RuleRunner(OCR)

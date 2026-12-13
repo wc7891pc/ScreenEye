@@ -32,6 +32,17 @@ def _crop(img: np.ndarray, region: Optional[list]) -> tuple[np.ndarray, tuple[in
     return img[y:y + h, x:x + w], (x, y)
 
 
+def _as_ratio(value, default: float) -> float:
+    """相似度阈值两种写法都认：0.85（小数）或 85（百分数）。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    if v <= 0:
+        return default
+    return v / 100.0 if v > 1 else v
+
+
 def _norm(text: str) -> str:
     return normalize_digits(text).replace(" ", "").lower()
 
@@ -161,7 +172,7 @@ class RuleRunner:
         if tpl is None:
             return {"id": rid, "hit": False, "reason": "模板图解码失败"}
         sub, offset = _crop(img, rule.get("region"))
-        thr = float(rule.get("threshold") or 85) / 100.0
+        thr = _as_ratio(rule.get("threshold"), 0.85)
         matches = find_template(sub, tpl, threshold=thr)
         if not matches:
             self._cache[key] = False
